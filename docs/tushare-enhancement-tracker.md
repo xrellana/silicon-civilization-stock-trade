@@ -1,7 +1,7 @@
 # Tushare Enhancement Tracker
 
 Last updated: 2026-06-16
-Current focus: TE-00 Tushare capability audit
+Current focus: TE-02 Tushare-backed K-line and valuation reads
 
 This file is the handoff point for multi-session development. New sessions should read `AGENTS.md` and this tracker first, then continue from the first item whose status is not `done`.
 
@@ -16,8 +16,8 @@ Status legend:
 
 | ID | Feature | Status | Acceptance Criteria | Main Files | Verification |
 |---|---|---|---|---|---|
-| TE-00 | Tushare capability audit | todo | Local smoke test confirms available APIs, fields, sample rows, latency, and failures for the configured token. | `pyserver/scripts/*`, `pyserver/README.md` | `cd pyserver && uv run python scripts/tushare_smoke.py` |
-| TE-01 | Structured SQLite market data layer | todo | Local tables exist for daily prices, adjustment factors, basic valuation data, financial indicators, and trade calendar; sync helpers write idempotently. | `pyserver/main.py` or `pyserver/store.py` | `python -m py_compile pyserver/main.py` plus sync smoke test |
+| TE-00 | Tushare capability audit | done | Local smoke test confirms available APIs, fields, sample rows, latency, and failures for the configured token. | `pyserver/scripts/*`, `pyserver/README.md` | `cd pyserver && uv run python scripts/tushare_smoke.py` |
+| TE-01 | Structured SQLite market data layer | done | Local tables exist for daily prices, adjustment factors, basic valuation data, financial indicators, and trade calendar; sync helpers write idempotently. | `pyserver/main.py` or `pyserver/store.py` | `python -m py_compile pyserver/main.py` plus sync smoke test |
 | TE-02 | Tushare-backed K-line and valuation reads | todo | `/klines` and `/fundamental` can read from structured local Tushare data before falling back to existing TDX/AkShare paths. | `pyserver/main.py`, `web/lib/pyserver.ts` | API smoke tests against 2-3 symbols |
 | TE-03 | Historical fundamentals API | todo | `/fundamentals/history` returns point-in-time snapshots with `effective_date` and never exposes report-period data before disclosure. | `pyserver/main.py`, `web/lib/pyserver.ts` | Unit tests or API smoke test with known historical dates |
 | TE-04 | Backtest consumes historical fundamentals | todo | `/api/backtest` passes historical fundamentals into `SymbolSeries`; regression test proves future reports do not affect earlier rebalances. | `web/app/api/backtest/route.ts`, `web/lib/backtest.ts`, `web/test/backtest.test.ts` | `cd web && npm test` |
@@ -29,7 +29,7 @@ Status legend:
 
 ## TE-00 Tushare Capability Audit
 
-Status: todo
+Status: done
 
 Goal:
 Measure what the configured `TUSHARE_TOKEN` can actually call before wiring production code to assumptions.
@@ -61,7 +61,7 @@ Acceptance:
 
 ## TE-01 Structured SQLite Market Data Layer
 
-Status: todo
+Status: done
 
 Goal:
 Move from generic key-value response caching to reusable local market-data tables.
@@ -282,3 +282,71 @@ Blocked:
 Next:
 
 - Start with TE-00.
+
+## Session Note - 2026-06-16 TE-00
+
+Completed:
+
+- Implemented TE-00 Tushare capability audit script.
+- Confirmed the configured token can access all 11 audited APIs: `trade_cal`, `daily`, `adj_factor`, `daily_basic`, `fina_indicator`, `income`, `balancesheet`, `cashflow`, `moneyflow`, `stk_limit`, and `report_rc`.
+- Updated current focus to TE-01.
+
+Changed files:
+
+- `pyserver/scripts/tushare_smoke.py`
+- `pyserver/README.md`
+- `docs/tushare-enhancement-tracker.md`
+
+Verification:
+
+- `cd pyserver && uv run python -m py_compile scripts\tushare_smoke.py`
+- `cd pyserver && uv run python scripts\tushare_smoke.py`
+- Smoke result: 11/11 APIs succeeded for `300476.SZ`, range `20240101..20260616`, using the configured custom Tushare API URL.
+
+Audit notes:
+
+- `cashflow` returns usable rows with `n_cashflow_act` and `free_cashflow`; `n_cash_flows_oper_act` is not a valid field for this endpoint.
+- `report_rc` returns `eps`, `pe`, `min_price`, and `max_price` rather than `forecast_eps`, `forecast_pe`, and `target_price`.
+
+Blocked:
+
+- None.
+
+Next:
+
+- Start with TE-01.
+
+## Session Note - 2026-06-16 TE-01
+
+Completed:
+
+- Implemented structured SQLite market-data schema in `pyserver/store.py`.
+- Added idempotent `INSERT OR REPLACE` sync helpers for `trade_cal`, `daily`, `adj_factor`, `daily_basic`, `fina_indicator`, `income`, `cashflow`, and `balancesheet`.
+- Added a local sync smoke script for a small Tushare sample.
+- Updated current focus to TE-02; no TE-02 endpoint behavior was changed.
+
+Changed files:
+
+- `pyserver/store.py`
+- `pyserver/scripts/tushare_sync_smoke.py`
+- `pyserver/README.md`
+- `docs/tushare-enhancement-tracker.md`
+
+Verification:
+
+- `cd pyserver && uv run python -m py_compile main.py store.py scripts\tushare_smoke.py scripts\tushare_sync_smoke.py`
+- `cd pyserver && uv run python scripts\tushare_sync_smoke.py`
+- Sync smoke result for `300476.SZ`, range `20240101..20260616`: `trade_cal` 898 rows, `stock_daily` 592, `adj_factor` 592, `daily_basic` 592, `fina_indicator` 9, `income` 10, `cashflow` 10 unique rows, `balancesheet` 10 unique rows.
+
+Audit notes:
+
+- Tushare returned duplicate `ts_code + ann_date + end_date` rows for `cashflow` and `balancesheet`; sync helpers deduplicate by table primary key before upsert.
+- Existing `cache` response table remains untouched in the same `cache.db`.
+
+Blocked:
+
+- None.
+
+Next:
+
+- Start with TE-02.

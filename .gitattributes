@@ -1,0 +1,13 @@
+# Default: force LF for all text files
+* text=auto eol=lf
+
+# Ensure known binary types are never mangled
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.tar binary

@@ -39,6 +39,33 @@ uv add <pkg>           # 写入 pyproject.toml + uv.lock
 uv lock --upgrade      # 整体升级
 ```
 
+## Tushare 能力审计
+
+在扩展本地结构化行情表之前，先确认当前 `TUSHARE_TOKEN` 实际可用的接口和字段：
+
+```bash
+uv run python scripts/tushare_smoke.py
+```
+
+脚本会读取 `pyserver/.env`，逐个检查 `trade_cal`、`daily`、`adj_factor`、
+`daily_basic`、`fina_indicator`、`income`、`balancesheet`、`cashflow`、
+`moneyflow`、`stk_limit` 和 `report_rc`，并打印每个接口的成功/失败、耗时、
+返回列、行数和一条脱敏样例。脚本不会打印 Tushare token；单个接口失败也不会
+中断后续检查。
+
+## 结构化数据同步 smoke
+
+本地结构化行情/财务表仍写入同一个 `cache.db`，但不影响原有 `cache` 响应缓存表。
+先用小样本确认表结构和幂等 upsert：
+
+```bash
+uv run python scripts/tushare_sync_smoke.py
+```
+
+该脚本会同步 `trade_cal`、`stock_daily`、`adj_factor`、`daily_basic`、
+`fina_indicator`、`income`、`cashflow` 和 `balancesheet`。财报类接口如果
+返回重复的 `ts_code + ann_date + end_date`，会在写入前按主键去重。
+
 ## 为什么用 sidecar？
 
 Tushare 仅有 Python SDK，AkShare 也主要在 Python 生态使用。把它们放进一个独立的 FastAPI 进程，可以让 Next.js 端保持纯 TypeScript，同时通过稳定、强类型、自带缓存的 HTTP 接口消费它。sidecar 还集中处理：
