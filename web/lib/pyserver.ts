@@ -12,6 +12,8 @@ export interface Kline {
   low: number;
   close: number;
   volume: number;
+  limit_up?: number | null;
+  limit_down?: number | null;
 }
 
 export interface Fundamental {

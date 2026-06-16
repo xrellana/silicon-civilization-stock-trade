@@ -158,6 +158,25 @@ test("buys when the same-day move stays below the limit", async () => {
   assert.equal(buys[0].date, dates[5]);
 });
 
+test("real limit-up price blocks buys before the board heuristic would", async () => {
+  const klines = flatWithJump("2025-01-01", N, 5, 10.5).map((k) =>
+    k.date === dates[5] ? { ...k, limit_up: 10.5, limit_down: 9.5 } : k,
+  );
+  const series: SymbolSeries[] = [
+    { entry: { symbol: "600000", name: "X", theme: "T" }, klines },
+  ];
+  const buyOnRealLimitUp: Scorer = async (snaps, { asOf }) =>
+    snaps.map((s) => ({
+      symbol: s.symbol,
+      action: asOf === dates[5] ? "buy" : "hold",
+      confidence: 1,
+      size: asOf === dates[5] ? 1 : 0,
+      rationale: "t",
+    }));
+  const r = await runBacktest(series, cfg, { scorer: buyOnRealLimitUp });
+  assert.equal(r.trades.filter((t) => t.side === "buy").length, 0, "real limit-up price must block the buy");
+});
+
 // Prepend 5 flat bars before the window so the first rebalance date has
 // history (signals only see closes strictly BEFORE the rebalance date).
 // 2024-12-25 (Wed) + 5 weekday bars lands exactly on 2024-12-31, so window
@@ -186,6 +205,29 @@ test("defers selling a stock locked at 跌停 (limit-down) until it can trade", 
   assert.equal(sells.length, 1, "exactly one sell, executed once tradable");
   assert.equal(sells[0].date, dates[6], "sell deferred past the 跌停 bar to the next tradable bar");
   assert.equal(sells[0].price, 8.5);
+});
+
+test("real limit-down price defers sells before the board heuristic would", async () => {
+  const closes = Array.from({ length: N }, (_, i) => (i < 5 ? 10 : 9.5));
+  const klines = padded(closes).map((k) =>
+    k.date === dates[5] ? { ...k, limit_up: 10.5, limit_down: 9.5 } : k,
+  );
+  const series: SymbolSeries[] = [
+    { entry: { symbol: "600000", name: "X", theme: "T" }, klines },
+  ];
+  const buyThenSell: Scorer = async (snaps, { asOf }) =>
+    snaps.map((s) => ({
+      symbol: s.symbol,
+      action: asOf === dates[0] ? "buy" : asOf === dates[5] ? "sell" : "hold",
+      confidence: 1,
+      size: asOf === dates[0] ? 1 : 0,
+      rationale: "t",
+    }));
+  const r = await runBacktest(series, cfg, { scorer: buyThenSell });
+  const sells = r.trades.filter((t) => t.side === "sell");
+  assert.equal(sells.length, 1);
+  assert.equal(sells[0].date, dates[6], "real limit-down price should defer the sell");
+  assert.equal(sells[0].price, 9.5);
 });
 
 test("a fresh buy signal cancels a sell deferred by a 跌停 lock", async () => {

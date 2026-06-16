@@ -1,7 +1,7 @@
 # Tushare Enhancement Tracker
 
 Last updated: 2026-06-16
-Current focus: TE-06 Real A-share trading constraints
+Current focus: TE-07 Money-flow and research revision factors
 
 This file is the handoff point for multi-session development. New sessions should read `AGENTS.md` and this tracker first, then continue from the first item whose status is not `done`.
 
@@ -22,7 +22,7 @@ Status legend:
 | TE-03 | Historical fundamentals API | done | `/fundamentals/history` returns point-in-time snapshots with `effective_date` and never exposes report-period data before disclosure. | `pyserver/main.py`, `web/lib/pyserver.ts` | Unit tests or API smoke test with known historical dates |
 | TE-04 | Backtest consumes historical fundamentals | done | `/api/backtest` passes historical fundamentals into `SymbolSeries`; regression test proves future reports do not affect earlier rebalances. | `web/app/api/backtest/route.ts`, `web/lib/backtest.ts`, `web/test/backtest.test.ts` | `cd web && npm test` |
 | TE-05 | Rule scorer fundamental enhancement | done | Rule-based scorer uses PEG, ROE/profitability, revenue growth, profit growth, and optional cash-flow quality when fields are present. | `web/lib/dashboardBacktest.ts`, `web/lib/deepseek.ts`, `web/test/dashboard.test.ts` | `cd web && npm test` |
-| TE-06 | Real A-share trading constraints | todo | Backtest uses real limit-up/limit-down and suspension data where available instead of only board-level heuristics. | `pyserver/main.py`, `web/lib/backtest.ts`, `web/test/backtest.test.ts` | `cd web && npm test` |
+| TE-06 | Real A-share trading constraints | done | Backtest uses real limit-up/limit-down and suspension data where available instead of only board-level heuristics. | `pyserver/main.py`, `web/lib/backtest.ts`, `web/test/backtest.test.ts` | `cd web && npm test` |
 | TE-07 | Money-flow and research revision factors | todo | Strategy inputs include Tushare money flow and sell-side revision signals without breaking existing signal pages when data is missing. | `pyserver/main.py`, `web/lib/deepseek.ts`, `web/app/signals/page.tsx` | API smoke tests plus `cd web && npm test` |
 | TE-08 | Dashboard data automation | todo | Dashboard build no longer requires agent-only kimi-datasource CSVs; it can build from local Tushare-backed data. | `web/lib/dashboardData.ts`, `web/scripts/build-dashboard.ts`, `AGENTS.md`, `README.md` | `cd web && npx tsx scripts/build-dashboard.ts` |
 | TE-09 | Documentation and operating guide | todo | README files explain data sync, required env vars, cache policy, verification commands, and known limitations. | `README.md`, `pyserver/README.md`, this file | Manual doc review |
@@ -212,7 +212,7 @@ Implemented:
 
 ## TE-06 Real A-Share Trading Constraints
 
-Status: todo
+Status: done
 
 Goal:
 Use actual market constraints where Tushare data is available.
@@ -223,6 +223,14 @@ Acceptance:
 - Sell logic checks real limit-down state or limit-down price.
 - Suspension or missing-trade-day data marks positions at last available close and blocks trades.
 - Existing board-level limit heuristic remains a fallback.
+
+Implemented:
+
+- Added a structured local `stk_limit` table synced from Tushare with `up_limit` and `down_limit`.
+- `/klines` local Tushare reads now join `stock_daily + adj_factor + stk_limit` and return optional adjusted `limit_up` / `limit_down` fields.
+- Backtest buy logic now checks real `limit_up` first; sell and deferred-sell retry logic checks real `limit_down` first.
+- If real limit fields are absent, the existing board-level limit heuristic remains the fallback.
+- Existing missing-bar suspension behavior remains in place: untraded symbols cannot trade and held positions mark at last available close.
 
 ## TE-07 Money-Flow And Research Revision Factors
 
@@ -537,3 +545,41 @@ Blocked:
 Next:
 
 - Start with TE-06.
+
+## Session Note - 2026-06-16 TE-06
+
+Completed:
+
+- Implemented TE-06 real A-share trading constraints.
+- Added local Tushare `stk_limit` storage and sync wiring.
+- Exposed optional adjusted `limit_up` / `limit_down` fields from `/klines`.
+- Updated the backtest engine to prefer real limit-up and limit-down prices before falling back to board-level heuristics.
+- Kept the existing missing-bar suspension behavior for blocked trades and last-close mark-to-market.
+- Updated current focus to TE-07.
+
+Changed files:
+
+- `pyserver/store.py`
+- `pyserver/main.py`
+- `pyserver/scripts/te02_route_smoke.py`
+- `pyserver/README.md`
+- `web/lib/pyserver.ts`
+- `web/lib/backtest.ts`
+- `web/test/backtest.test.ts`
+- `docs/tushare-enhancement-tracker.md`
+
+Verification:
+
+- `cd pyserver && uv run python -m py_compile main.py store.py scripts\te02_route_smoke.py scripts\tushare_sync_smoke.py`
+- `cd pyserver && uv run python -c "...in-memory stk_limit join smoke..."` returned an adjusted K-line row with `limit_up` and `limit_down`.
+- `cd web && .\node_modules\.bin\tsc --noEmit`
+- `cd web && node --test --import tsx test\backtest.test.ts` (17 passed)
+- `cd web && npm test` was attempted; 36 tests passed, and the remaining 13 failures were the existing missing `better-sqlite3` native binding issue under local Node v24.15.0.
+
+Blocked:
+
+- Full web test suite remains blocked in this environment by the missing `better-sqlite3` native binding.
+
+Next:
+
+- Start with TE-07.

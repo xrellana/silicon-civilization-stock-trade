@@ -395,6 +395,8 @@ class Kline(BaseModel):
     low: float
     close: float
     volume: float
+    limit_up: float | None = None
+    limit_down: float | None = None
 
 
 class Fundamental(BaseModel):
@@ -752,7 +754,7 @@ def klines(
 ):
     end = end or date.today().strftime("%Y%m%d")
     start, end = _date(start), _date(end)
-    key = f"kline:v2:{symbol}:{start}:{end}:{adjust}"
+    key = f"kline:v3:{symbol}:{start}:{end}:{adjust}"
     cached = cache_get(key)
     if cached is not None:
         return cached

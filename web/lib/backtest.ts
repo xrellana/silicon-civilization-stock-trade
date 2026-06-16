@@ -128,6 +128,15 @@ export function priceLimitFraction(symbol: string, name: string): number {
 // lock still shows up as a move at the board limit. The 0.3pp slack absorbs the
 // exchange's 0.01-yuan rounding of the limit price.
 const LIMIT_SLACK = 0.003;
+const LIMIT_PRICE_SLACK = 0.0001;
+
+function validPrice(value: number | null | undefined): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function limitPriceSlack(limitPrice: number): number {
+  return Math.max(0.0005, Math.abs(limitPrice) * LIMIT_PRICE_SLACK);
+}
 
 export type Progress =
   | { phase: "signals"; done: number; total: number }
@@ -180,10 +189,18 @@ export async function runBacktest(
     return close / prev - 1;
   };
   const atLimitUp = (j: number, date: string, close: number): boolean => {
+    const realLimit = byDate[j].get(date)?.limit_up;
+    if (validPrice(realLimit)) {
+      return close >= realLimit - limitPriceSlack(realLimit);
+    }
     const r = dayReturn(j, date, close);
     return r !== null && r >= limitFrac[j] - LIMIT_SLACK;
   };
   const atLimitDown = (j: number, date: string, close: number): boolean => {
+    const realLimit = byDate[j].get(date)?.limit_down;
+    if (validPrice(realLimit)) {
+      return close <= realLimit + limitPriceSlack(realLimit);
+    }
     const r = dayReturn(j, date, close);
     return r !== null && r <= -(limitFrac[j] - LIMIT_SLACK);
   };

@@ -42,6 +42,14 @@ CREATE TABLE IF NOT EXISTS adj_factor (
   PRIMARY KEY (ts_code, trade_date)
 );
 
+CREATE TABLE IF NOT EXISTS stk_limit (
+  ts_code TEXT NOT NULL,
+  trade_date TEXT NOT NULL,
+  up_limit REAL,
+  down_limit REAL,
+  PRIMARY KEY (ts_code, trade_date)
+);
+
 CREATE TABLE IF NOT EXISTS daily_basic (
   ts_code TEXT NOT NULL,
   trade_date TEXT NOT NULL,
@@ -113,6 +121,8 @@ CREATE TABLE IF NOT EXISTS trade_cal (
 
 CREATE INDEX IF NOT EXISTS idx_stock_daily_trade_date
   ON stock_daily (trade_date);
+CREATE INDEX IF NOT EXISTS idx_stk_limit_trade_date
+  ON stk_limit (trade_date);
 CREATE INDEX IF NOT EXISTS idx_daily_basic_trade_date
   ON daily_basic (trade_date);
 CREATE INDEX IF NOT EXISTS idx_fina_indicator_effective
@@ -141,6 +151,7 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "amount",
     ),
     "adj_factor": ("ts_code", "trade_date", "adj_factor"),
+    "stk_limit": ("ts_code", "trade_date", "up_limit", "down_limit"),
     "daily_basic": (
         "ts_code",
         "trade_date",
@@ -199,6 +210,7 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
 PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     "stock_daily": ("ts_code", "trade_date"),
     "adj_factor": ("ts_code", "trade_date"),
+    "stk_limit": ("ts_code", "trade_date"),
     "daily_basic": ("ts_code", "trade_date"),
     "fina_indicator": ("ts_code", "ann_date", "end_date"),
     "income": ("ts_code", "ann_date", "end_date"),
@@ -211,6 +223,7 @@ PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
 ENDPOINTS: dict[str, tuple[str, str]] = {
     "daily": ("stock_daily", ",".join(TABLE_COLUMNS["stock_daily"])),
     "adj_factor": ("adj_factor", ",".join(TABLE_COLUMNS["adj_factor"])),
+    "stk_limit": ("stk_limit", ",".join(TABLE_COLUMNS["stk_limit"])),
     "daily_basic": ("daily_basic", ",".join(TABLE_COLUMNS["daily_basic"])),
     "fina_indicator": ("fina_indicator", ",".join(TABLE_COLUMNS["fina_indicator"])),
     "income": ("income", ",".join(TABLE_COLUMNS["income"])),
@@ -369,10 +382,14 @@ def read_adjusted_klines(
           d.low,
           d.close,
           d.vol,
-          a.adj_factor
+          a.adj_factor,
+          l.up_limit,
+          l.down_limit
         FROM stock_daily d
         LEFT JOIN adj_factor a
           ON a.ts_code = d.ts_code AND a.trade_date = d.trade_date
+        LEFT JOIN stk_limit l
+          ON l.ts_code = d.ts_code AND l.trade_date = d.trade_date
         WHERE d.ts_code = ? AND d.trade_date >= ? AND d.trade_date <= ?
         ORDER BY d.trade_date
         """,
@@ -398,7 +415,7 @@ def read_adjusted_klines(
 
     out: list[dict[str, float | str]] = []
     for row, factor in zip(rows, factors):
-        trade_date, open_, high, low, close, vol, _ = row
+        trade_date, open_, high, low, close, vol, _, up_limit, down_limit = row
         prices = (open_, high, low, close)
         if any(value is None for value in prices):
             return None
@@ -415,6 +432,10 @@ def read_adjusted_klines(
             "close": _round_price(float(close) * multiplier),
             "volume": float(vol or 0),
         })
+        if up_limit is not None:
+            out[-1]["limit_up"] = _round_price(float(up_limit) * multiplier)
+        if down_limit is not None:
+            out[-1]["limit_down"] = _round_price(float(down_limit) * multiplier)
     return out
 
 

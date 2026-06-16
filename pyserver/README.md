@@ -6,7 +6,7 @@
 
 | 端点 | TTL | 数据源 |
 |---|---|---|
-| `GET /klines` | 直到下一个 15:30 A 股收盘 | A 股优先本地结构化 `stock_daily + adj_factor`；缺覆盖回退 easy-tdx / `ts.pro_bar(adj='qfq')`；港股 `ak.stock_hk_hist` |
+| `GET /klines` | 直到下一个 15:30 A 股收盘 | A 股优先本地结构化 `stock_daily + adj_factor + stk_limit`，返回可选真实 `limit_up` / `limit_down`；缺覆盖回退 easy-tdx / `ts.pro_bar(adj='qfq')`；港股 `ak.stock_hk_hist` |
 | `GET /fundamental` | 30 秒到 24 小时 | A 股优先本地结构化 `daily_basic + fina_indicator`；缺字段回退 AkShare 东方财富快照 / `pro.daily_basic` / `pro.fina_indicator` |
 | `GET /fundamentals/history` | 24 小时 | 本地结构化 Tushare point-in-time 快照：`fina_indicator.ann_date` 作为 `effective_date`，估值取 `trade_date <= effective_date` 的最近 `daily_basic`；未同步数据返回 `[]` |
 | `GET /analyst` | 24 小时 | AkShare 研报/盈利预测优先，缺字段回退 `pro.report_rc` |
@@ -63,7 +63,7 @@ uv run python scripts/tushare_smoke.py
 uv run python scripts/tushare_sync_smoke.py
 ```
 
-该脚本会同步 `trade_cal`、`stock_daily`、`adj_factor`、`daily_basic`、
+该脚本会同步 `trade_cal`、`stock_daily`、`adj_factor`、`stk_limit`、`daily_basic`、
 `fina_indicator`、`income`、`cashflow` 和 `balancesheet`。财报类接口如果
 返回重复的 `ts_code + ann_date + end_date`，会在写入前按主键去重。
 
@@ -76,7 +76,7 @@ uv run python scripts/te02_route_smoke.py --symbols 300476,601138,688256 --start
 ```
 
 该脚本会临时禁用 TDX、AkShare 和实时 Tushare 兜底函数；如果脚本通过，就说明
-K 线来自 `stock_daily + adj_factor`，估值和增长字段来自 `daily_basic + fina_indicator`。
+K 线来自 `stock_daily + adj_factor + stk_limit`，估值和增长字段来自 `daily_basic + fina_indicator`。
 
 ## TE-03 历史基本面 smoke
 

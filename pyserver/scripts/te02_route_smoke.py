@@ -1,8 +1,8 @@
 """TE-02 smoke: verify local structured Tushare reads serve route handlers.
 
 This intentionally patches upstream fallbacks to fail. If the smoke succeeds,
-`/klines` was served from `stock_daily + adj_factor`, and `/fundamental` was
-served from `daily_basic + fina_indicator`.
+`/klines` was served from `stock_daily + adj_factor + stk_limit`, and
+`/fundamental` was served from `daily_basic + fina_indicator`.
 """
 from __future__ import annotations
 
@@ -50,9 +50,9 @@ def clear_route_cache(symbols: list[str], start: str, end: str) -> None:
         for symbol in symbols:
             conn.execute(
                 "DELETE FROM cache WHERE key = ?",
-                (f"kline:v2:{symbol}:{start}:{end}:qfq",),
+                (f"kline:v3:{symbol}:{start}:{end}:qfq",),
             )
-            conn.execute("DELETE FROM cache WHERE key = ?", (f"fund:v3:{symbol}",))
+            conn.execute("DELETE FROM cache WHERE key = ?", (f"fund:v4:{symbol}",))
 
 
 def seed_name_cache(symbols: list[str]) -> None:
