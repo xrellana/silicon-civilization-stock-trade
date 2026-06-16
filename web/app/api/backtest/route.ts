@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { loadEntries } from "@/lib/universe";
-import { fetchKlines, type Kline } from "@/lib/pyserver";
+import { fetchHistoricalFundamentals, fetchKlines, type Kline } from "@/lib/pyserver";
 import { runBacktest, type BacktestConfig, type SymbolSeries } from "@/lib/backtest";
 import { mapPool } from "@/lib/concurrent";
 import { saveBacktestResult } from "@/lib/cache";
@@ -34,6 +34,9 @@ export async function POST(req: NextRequest) {
   padStart.setDate(padStart.getDate() - 120);
   const aksStart = padStart.toISOString().slice(0, 10).replaceAll("-", "");
   const aksEnd = cfg.endDate.replaceAll("-", "");
+  const fundamentalsPadStart = new Date(cfg.startDate);
+  fundamentalsPadStart.setDate(fundamentalsPadStart.getDate() - 550);
+  const fundamentalsStart = fundamentalsPadStart.toISOString().slice(0, 10).replaceAll("-", "");
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
@@ -46,14 +49,30 @@ export async function POST(req: NextRequest) {
         send({ type: "progress", phase: "loading", done: 0, total: universe.length });
         let loaded = 0;
         let failed = 0;
-        // No fundamentals here: only today's snapshot exists, and feeding it
-        // to historical rebalances is look-ahead (see lib/backtest.ts header).
+        let fundamentalsFailed = 0;
         const loadedSeries = await mapPool(universe, LOAD_CONCURRENCY, async (entry): Promise<SymbolSeries | null> => {
           let klines: Kline[] | null = null;
+          let fundamentals: SymbolSeries["fundamentals"];
           let why = "";
           try {
-            klines = await fetchKlines(entry.symbol, aksStart, aksEnd);
-            if (klines.length < 20) {
+            const [klineResult, fundamentalResult] = await Promise.allSettled([
+              fetchKlines(entry.symbol, aksStart, aksEnd),
+              fetchHistoricalFundamentals(entry.symbol, fundamentalsStart, aksEnd),
+            ]);
+
+            if (klineResult.status === "fulfilled") {
+              klines = klineResult.value;
+            } else {
+              why = klineResult.reason instanceof Error ? klineResult.reason.message : String(klineResult.reason);
+            }
+
+            if (fundamentalResult.status === "fulfilled") {
+              fundamentals = fundamentalResult.value.length > 0 ? fundamentalResult.value : undefined;
+            } else {
+              fundamentalsFailed++;
+            }
+
+            if (klines && klines.length < 20) {
               why = `only ${klines.length} bars`;
               klines = null;
             }
@@ -67,11 +86,14 @@ export async function POST(req: NextRequest) {
             send({ type: "log", message: `skip ${entry.symbol} ${entry.name}: ${why.slice(0, 120)}` });
             return null;
           }
-          return { entry, klines };
+          return { entry, klines, fundamentals };
         });
         const series: SymbolSeries[] = loadedSeries.filter((x): x is SymbolSeries => x !== null);
 
-        send({ type: "log", message: `${series.length} symbols loaded (${failed} failed/skipped)` });
+        send({
+          type: "log",
+          message: `${series.length} symbols loaded (${failed} failed/skipped, ${fundamentalsFailed} fundamentals failed)`,
+        });
 
         if (series.length === 0) {
           send({ type: "error", message: "no data loaded from pyserver" });

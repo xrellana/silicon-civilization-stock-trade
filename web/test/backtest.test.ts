@@ -246,17 +246,24 @@ test("a suspended (停牌) symbol defers sells and marks at last close without w
   assert.equal(during.equity, 1_000_000, "suspended position marks at last traded close");
 });
 
-test("signals see closes strictly before the rebalance date and no fundamentals", async () => {
+test("signals see closes strictly before the rebalance date and point-in-time fundamentals", async () => {
   // Window closes are 100, 101, 102, … so the last visible close reveals
   // exactly how many bars the snapshot included.
   const closes = Array.from({ length: N }, (_, i) => 100 + i);
   const series: SymbolSeries[] = [
-    { entry: { symbol: "600000", name: "X", theme: "T" }, klines: padded(closes, 99) },
+    {
+      entry: { symbol: "600000", name: "X", theme: "T" },
+      klines: padded(closes, 99),
+      fundamentals: [
+        { effective_date: dates[0], pe_ttm: 100, profit_yoy: 10 },
+        { effective_date: dates[6], pe_ttm: 10, profit_yoy: 100 },
+      ],
+    },
   ];
-  const seen = new Map<string, { lastClose: number; fundamental: unknown }>();
+  const seen = new Map<string, { lastClose: number; peTtm?: number | null }>();
   const capture: Scorer = async (snaps, { asOf }) => {
     for (const s of snaps) {
-      seen.set(asOf, { lastClose: s.closes.at(-1)!, fundamental: (s as { fundamental?: unknown }).fundamental });
+      seen.set(asOf, { lastClose: s.closes.at(-1)!, peTtm: s.fundamental?.pe_ttm });
     }
     return [];
   };
@@ -265,7 +272,8 @@ test("signals see closes strictly before the rebalance date and no fundamentals"
   // not bar 5's (= 105): the decision precedes the execution price.
   assert.equal(seen.get(dates[5])!.lastClose, 104);
   assert.equal(seen.get(dates[10])!.lastClose, 109);
-  assert.equal(seen.get(dates[5])!.fundamental, undefined, "backtests must not see today's fundamentals");
+  assert.equal(seen.get(dates[5])!.peTtm, 100, "future reports must not affect earlier rebalances");
+  assert.equal(seen.get(dates[10])!.peTtm, 10, "reports become visible after effective_date");
 });
 
 test("CAGR is computed over the calendar span, not the bar count", async () => {

@@ -1,7 +1,7 @@
 # Tushare Enhancement Tracker
 
 Last updated: 2026-06-16
-Current focus: TE-04 Backtest consumes historical fundamentals
+Current focus: TE-05 Rule scorer fundamental enhancement
 
 This file is the handoff point for multi-session development. New sessions should read `AGENTS.md` and this tracker first, then continue from the first item whose status is not `done`.
 
@@ -20,7 +20,7 @@ Status legend:
 | TE-01 | Structured SQLite market data layer | done | Local tables exist for daily prices, adjustment factors, basic valuation data, financial indicators, and trade calendar; sync helpers write idempotently. | `pyserver/main.py` or `pyserver/store.py` | `python -m py_compile pyserver/main.py` plus sync smoke test |
 | TE-02 | Tushare-backed K-line and valuation reads | done | `/klines` and `/fundamental` can read from structured local Tushare data before falling back to existing TDX/AkShare paths. | `pyserver/main.py`, `pyserver/store.py`, `pyserver/scripts/te02_route_smoke.py` | API smoke tests against 2-3 symbols |
 | TE-03 | Historical fundamentals API | done | `/fundamentals/history` returns point-in-time snapshots with `effective_date` and never exposes report-period data before disclosure. | `pyserver/main.py`, `web/lib/pyserver.ts` | Unit tests or API smoke test with known historical dates |
-| TE-04 | Backtest consumes historical fundamentals | todo | `/api/backtest` passes historical fundamentals into `SymbolSeries`; regression test proves future reports do not affect earlier rebalances. | `web/app/api/backtest/route.ts`, `web/lib/backtest.ts`, `web/test/backtest.test.ts` | `cd web && npm test` |
+| TE-04 | Backtest consumes historical fundamentals | done | `/api/backtest` passes historical fundamentals into `SymbolSeries`; regression test proves future reports do not affect earlier rebalances. | `web/app/api/backtest/route.ts`, `web/lib/backtest.ts`, `web/test/backtest.test.ts` | `cd web && npm test` |
 | TE-05 | Rule scorer fundamental enhancement | todo | Rule-based scorer uses PEG, ROE/profitability, revenue growth, profit growth, and optional cash-flow quality when fields are present. | `web/lib/dashboardBacktest.ts`, `web/lib/deepseek.ts`, `web/test/dashboard.test.ts` | `cd web && npm test` |
 | TE-06 | Real A-share trading constraints | todo | Backtest uses real limit-up/limit-down and suspension data where available instead of only board-level heuristics. | `pyserver/main.py`, `web/lib/backtest.ts`, `web/test/backtest.test.ts` | `cd web && npm test` |
 | TE-07 | Money-flow and research revision factors | todo | Strategy inputs include Tushare money flow and sell-side revision signals without breaking existing signal pages when data is missing. | `pyserver/main.py`, `web/lib/deepseek.ts`, `web/app/signals/page.tsx` | API smoke tests plus `cd web && npm test` |
@@ -154,7 +154,7 @@ Implemented:
 
 ## TE-04 Backtest Consumes Historical Fundamentals
 
-Status: todo
+Status: done
 
 Goal:
 Wire TE-03 into the existing backtest path.
@@ -170,6 +170,14 @@ Acceptance:
 - Backtest loading phase fetches K lines and historical fundamentals together.
 - A regression test demonstrates a future report does not affect an earlier rebalance.
 - Missing fundamentals do not exclude a symbol if price data is usable.
+
+Implemented:
+
+- `/api/backtest` now loads adjusted K lines and `/fundamentals/history` snapshots concurrently per symbol.
+- Historical fundamentals are fetched with a 550-day pre-window pad so early rebalances can see already-disclosed prior reports.
+- Historical fundamental fetch failures are counted but do not exclude symbols with usable K-line data.
+- Updated the backtest look-ahead regression to prove a later `effective_date` snapshot does not affect an earlier rebalance.
+- The default DeepSeek scorer is imported lazily so deterministic injected-scorer tests can run without loading the SQLite-backed cache.
 
 ## TE-05 Rule Scorer Fundamental Enhancement
 
@@ -447,3 +455,36 @@ Blocked:
 Next:
 
 - Start with TE-04.
+
+## Session Note - 2026-06-16 TE-04
+
+Completed:
+
+- Implemented TE-04 backtest historical fundamentals wiring.
+- `/api/backtest` now passes point-in-time historical fundamentals into each `SymbolSeries`.
+- Missing or failed historical fundamentals degrade to price-only backtest inputs instead of skipping symbols.
+- Added a backtest regression asserting future `effective_date` snapshots do not affect earlier rebalances.
+- Lazy-loaded the default DeepSeek scorer so injected-scorer backtests no longer require `better-sqlite3`.
+- Updated current focus to TE-05.
+
+Changed files:
+
+- `web/app/api/backtest/route.ts`
+- `web/lib/backtest.ts`
+- `web/test/backtest.test.ts`
+- `docs/tushare-enhancement-tracker.md`
+
+Verification:
+
+- `cd web && .\node_modules\.bin\tsc --noEmit`
+- `cd web && node --test --import tsx test\backtest.test.ts` (15 passed)
+- `cd web && node --test --import tsx test\dashboard.test.ts` (3 passed)
+- `cd web && npm run test` was attempted; 32 tests passed, and the remaining 13 failures were the same missing `better-sqlite3` native binding issue.
+
+Blocked:
+
+- Runtime execution of tests importing `web/lib/cache.ts` remains blocked in this environment by missing `better-sqlite3` native bindings.
+
+Next:
+
+- Start with TE-05.

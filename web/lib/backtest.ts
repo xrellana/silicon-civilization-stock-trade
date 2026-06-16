@@ -2,13 +2,13 @@
 // for signals every `rebalanceEveryNDays` bars and applies them to a virtual
 // portfolio. Look-ahead rules: signals at rebalance date D see closes strictly
 // BEFORE D (you cannot compute a signal from a close and then trade at that
-// same close), and fundamentals are excluded entirely — we only have today's
-// snapshot, which would leak future valuations into historical decisions.
+// same close), and fundamentals use only point-in-time snapshots whose
+// effective_date is known by D.
 //
 // Signals are cached by (model, messages) hash, so re-running the same
 // backtest is free in tokens — only adding new bars or symbols pays cost.
 import type { Kline } from "./pyserver";
-import { scoreSymbols, type SymbolSnapshot, type Signal } from "./deepseek";
+import type { SymbolSnapshot, Signal } from "./deepseek";
 import type { UniverseEntry } from "./universe";
 
 export interface BacktestConfig {
@@ -147,7 +147,7 @@ export async function runBacktest(
     ? { onProgress: optsOrOnProgress }
     : (optsOrOnProgress ?? {});
   const onProgress = opts.onProgress;
-  const scorer: Scorer = opts.scorer ?? scoreSymbols;
+  const scorer: Scorer = opts.scorer ?? (await import("./deepseek")).scoreSymbols;
   const dates = unionTradingDates(series).filter(
     (d) => d >= cfg.startDate && d <= cfg.endDate,
   );
