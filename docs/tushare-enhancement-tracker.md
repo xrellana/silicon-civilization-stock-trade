@@ -1,0 +1,284 @@
+# Tushare Enhancement Tracker
+
+Last updated: 2026-06-16
+Current focus: TE-00 Tushare capability audit
+
+This file is the handoff point for multi-session development. New sessions should read `AGENTS.md` and this tracker first, then continue from the first item whose status is not `done`.
+
+Status legend:
+
+- `todo`: not started.
+- `in-progress`: currently being implemented.
+- `blocked`: cannot proceed without token, data, network access, or a product decision.
+- `done`: implemented and verified.
+
+## Work Items
+
+| ID | Feature | Status | Acceptance Criteria | Main Files | Verification |
+|---|---|---|---|---|---|
+| TE-00 | Tushare capability audit | todo | Local smoke test confirms available APIs, fields, sample rows, latency, and failures for the configured token. | `pyserver/scripts/*`, `pyserver/README.md` | `cd pyserver && uv run python scripts/tushare_smoke.py` |
+| TE-01 | Structured SQLite market data layer | todo | Local tables exist for daily prices, adjustment factors, basic valuation data, financial indicators, and trade calendar; sync helpers write idempotently. | `pyserver/main.py` or `pyserver/store.py` | `python -m py_compile pyserver/main.py` plus sync smoke test |
+| TE-02 | Tushare-backed K-line and valuation reads | todo | `/klines` and `/fundamental` can read from structured local Tushare data before falling back to existing TDX/AkShare paths. | `pyserver/main.py`, `web/lib/pyserver.ts` | API smoke tests against 2-3 symbols |
+| TE-03 | Historical fundamentals API | todo | `/fundamentals/history` returns point-in-time snapshots with `effective_date` and never exposes report-period data before disclosure. | `pyserver/main.py`, `web/lib/pyserver.ts` | Unit tests or API smoke test with known historical dates |
+| TE-04 | Backtest consumes historical fundamentals | todo | `/api/backtest` passes historical fundamentals into `SymbolSeries`; regression test proves future reports do not affect earlier rebalances. | `web/app/api/backtest/route.ts`, `web/lib/backtest.ts`, `web/test/backtest.test.ts` | `cd web && npm test` |
+| TE-05 | Rule scorer fundamental enhancement | todo | Rule-based scorer uses PEG, ROE/profitability, revenue growth, profit growth, and optional cash-flow quality when fields are present. | `web/lib/dashboardBacktest.ts`, `web/lib/deepseek.ts`, `web/test/dashboard.test.ts` | `cd web && npm test` |
+| TE-06 | Real A-share trading constraints | todo | Backtest uses real limit-up/limit-down and suspension data where available instead of only board-level heuristics. | `pyserver/main.py`, `web/lib/backtest.ts`, `web/test/backtest.test.ts` | `cd web && npm test` |
+| TE-07 | Money-flow and research revision factors | todo | Strategy inputs include Tushare money flow and sell-side revision signals without breaking existing signal pages when data is missing. | `pyserver/main.py`, `web/lib/deepseek.ts`, `web/app/signals/page.tsx` | API smoke tests plus `cd web && npm test` |
+| TE-08 | Dashboard data automation | todo | Dashboard build no longer requires agent-only kimi-datasource CSVs; it can build from local Tushare-backed data. | `web/lib/dashboardData.ts`, `web/scripts/build-dashboard.ts`, `AGENTS.md`, `README.md` | `cd web && npx tsx scripts/build-dashboard.ts` |
+| TE-09 | Documentation and operating guide | todo | README files explain data sync, required env vars, cache policy, verification commands, and known limitations. | `README.md`, `pyserver/README.md`, this file | Manual doc review |
+
+## TE-00 Tushare Capability Audit
+
+Status: todo
+
+Goal:
+Measure what the configured `TUSHARE_TOKEN` can actually call before wiring production code to assumptions.
+
+Scope:
+
+- Add a local script under `pyserver/scripts/`.
+- Load `pyserver/.env`.
+- Call a small sample for:
+  - `trade_cal`
+  - `daily`
+  - `adj_factor`
+  - `daily_basic`
+  - `fina_indicator`
+  - `income`
+  - `balancesheet`
+  - `cashflow`
+  - `moneyflow`
+  - `stk_limit` or the available limit-price endpoint
+  - `report_rc`
+- Print API name, success/failure, elapsed time, returned columns, row count, and one sanitized sample row.
+
+Acceptance:
+
+- The script never prints the Tushare token.
+- Failures are reported per API without aborting the whole run.
+- Output is useful enough to decide which endpoints are primary data sources.
+- If network access is blocked in the session, mark this item `blocked` and record the exact error.
+
+## TE-01 Structured SQLite Market Data Layer
+
+Status: todo
+
+Goal:
+Move from generic key-value response caching to reusable local market-data tables.
+
+Proposed tables:
+
+- `stock_daily`: `ts_code`, `trade_date`, `open`, `high`, `low`, `close`, `pre_close`, `change`, `pct_chg`, `vol`, `amount`.
+- `adj_factor`: `ts_code`, `trade_date`, `adj_factor`.
+- `daily_basic`: `ts_code`, `trade_date`, `close`, `turnover_rate`, `volume_ratio`, `pe`, `pe_ttm`, `pb`, `ps_ttm`, `total_mv`, `circ_mv`.
+- `fina_indicator`: `ts_code`, `ann_date`, `end_date`, selected profitability/growth/cash-flow quality fields.
+- `income`: `ts_code`, `ann_date`, `end_date`, selected revenue/profit fields.
+- `cashflow`: `ts_code`, `ann_date`, `end_date`, selected operating cash-flow fields.
+- `balancesheet`: `ts_code`, `ann_date`, `end_date`, selected asset/liability fields.
+- `trade_cal`: `exchange`, `cal_date`, `is_open`, `pretrade_date`.
+
+Acceptance:
+
+- Sync helpers are idempotent via primary keys or replace/upsert behavior.
+- Existing response cache remains intact for short TTL endpoint responses.
+- No `.env`, token, generated DB, or large cache file is committed.
+
+## TE-02 Tushare-Backed K-Line And Valuation Reads
+
+Status: todo
+
+Goal:
+Make Tushare local data the primary source for A-share historical daily bars and valuation fields, while preserving existing fallbacks.
+
+Acceptance:
+
+- `/klines` can serve adjusted A-share bars from local Tushare `daily + adj_factor` or a validated Tushare bar source.
+- `/fundamental` can serve current valuation data from local `daily_basic` and financial growth data from `fina_indicator`.
+- TDX remains useful for realtime spot quotes.
+- AkShare remains a fallback, not the main A-share historical data path.
+
+## TE-03 Historical Fundamentals API
+
+Status: todo
+
+Goal:
+Provide point-in-time fundamental snapshots to the web app.
+
+Planned API:
+
+```text
+GET /fundamentals/history?symbol=300476&start=20240101&end=20260616
+```
+
+Planned response:
+
+```json
+[
+  {
+    "symbol": "300476",
+    "effective_date": "2024-04-26",
+    "report_date": "2023-12-31",
+    "pe_ttm": 35.2,
+    "pb": 6.1,
+    "market_cap": 520.3,
+    "revenue_yoy": 12.4,
+    "profit_yoy": 38.7,
+    "roe": 18.5,
+    "gross_margin": 24.1,
+    "ocf_to_profit": 0.9
+  }
+]
+```
+
+Acceptance:
+
+- `effective_date` uses real `ann_date` or disclosure date when available.
+- If only report-period dates exist, use a conservative lag and document it.
+- Empty data returns `[]`, not a 500.
+- The route does not reuse `/fundamental`, because `/fundamental` is today's snapshot.
+
+## TE-04 Backtest Consumes Historical Fundamentals
+
+Status: todo
+
+Goal:
+Wire TE-03 into the existing backtest path.
+
+Implementation notes:
+
+- `web/lib/backtest.ts` already supports `SymbolSeries.fundamentals`.
+- `runBacktest` already selects the latest snapshot whose `effective_date <= rebalance date`.
+- The main work is fetching and passing the data in `web/app/api/backtest/route.ts`.
+
+Acceptance:
+
+- Backtest loading phase fetches K lines and historical fundamentals together.
+- A regression test demonstrates a future report does not affect an earlier rebalance.
+- Missing fundamentals do not exclude a symbol if price data is usable.
+
+## TE-05 Rule Scorer Fundamental Enhancement
+
+Status: todo
+
+Goal:
+Improve deterministic scoring before adding more LLM complexity.
+
+Proposed factor groups:
+
+- Fundamental quality: ROE, gross margin, net margin, operating cash flow to net profit.
+- Growth: revenue YoY, profit YoY, quarter-over-quarter acceleration if available.
+- Valuation: PEG, PE/PB ranks, market-cap sanity checks.
+- Momentum: existing 20-day momentum and moving-average ratio.
+- Theme strength: existing theme average momentum, later enhanced by money flow.
+
+Acceptance:
+
+- Missing fields degrade gracefully.
+- Existing tests continue to pass.
+- Rationale text remains short and readable in the UI.
+
+## TE-06 Real A-Share Trading Constraints
+
+Status: todo
+
+Goal:
+Use actual market constraints where Tushare data is available.
+
+Acceptance:
+
+- Buy logic checks real limit-up state or limit-up price.
+- Sell logic checks real limit-down state or limit-down price.
+- Suspension or missing-trade-day data marks positions at last available close and blocks trades.
+- Existing board-level limit heuristic remains a fallback.
+
+## TE-07 Money-Flow And Research Revision Factors
+
+Status: todo
+
+Goal:
+Make the "theme prosperity" component more data-driven.
+
+Candidate inputs:
+
+- `moneyflow`: main-force net inflow, retail flow, large-order behavior.
+- `report_rc`: EPS forecast median, target-price median, rating mix, revision direction.
+- Optional margin or northbound-flow data if token access allows it.
+
+Acceptance:
+
+- Signal pages still render when these fields are absent.
+- Backtest inputs are point-in-time.
+- No endpoint repeatedly hammers Tushare on page refresh; data is cached or locally synced.
+
+## TE-08 Dashboard Data Automation
+
+Status: todo
+
+Goal:
+Replace the current agent-only kimi-datasource CSV dependency with local Tushare-backed data.
+
+Acceptance:
+
+- `web/scripts/build-dashboard.ts` can build from local pyserver/Tushare data.
+- Existing dashboard output shape remains compatible with `web/app/dashboard/page.tsx`.
+- README and AGENTS instructions are updated.
+
+## TE-09 Documentation And Operating Guide
+
+Status: todo
+
+Goal:
+Make the enhanced system easy to operate in future sessions.
+
+Acceptance:
+
+- `README.md` explains the enhanced Tushare flow.
+- `pyserver/README.md` documents new endpoints and data sync commands.
+- This tracker is updated after every implementation session.
+- Each completed item records verification commands and any known caveats.
+
+## Session Handoff Template
+
+At the end of each development session, update this section or add a dated note below.
+
+```md
+## Session Note - YYYY-MM-DD
+
+Completed:
+- TE-xx ...
+
+Changed files:
+- path/to/file
+
+Verification:
+- command
+- command
+
+Blocked:
+- None, or exact blocker.
+
+Next:
+- Start with TE-xx.
+```
+
+## Session Note - 2026-06-16
+
+Completed:
+
+- Created this tracker.
+
+Changed files:
+
+- `docs/tushare-enhancement-tracker.md`
+
+Verification:
+
+- Not run; documentation-only change.
+
+Blocked:
+
+- None.
+
+Next:
+
+- Start with TE-00.
