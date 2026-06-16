@@ -1,11 +1,10 @@
 """FastAPI sidecar wrapping easy-tdx (通达信) + Tushare Pro + AkShare.
 
 Data-source split:
-- A-share (sh/sz/bj): easy-tdx (direct 通达信 TCP, no token/quota) is the
-  preferred source for klines and realtime spot quotes, with the Tushare/
-  AkShare paths kept as automatic fallbacks. AkShare's Eastmoney snapshot
-  remains the source for spot/fundamental PE/PB/market-cap; Tushare Pro
-  remains the fallback kline source plus daily_basic / report_rc.
+- A-share (sh/sz/bj): structured local Tushare tables are the preferred
+  source for historical klines and fundamental valuation/growth fields once
+  synced. easy-tdx remains the preferred realtime spot source and an automatic
+  kline fallback; AkShare / live Tushare calls remain field/backfill fallbacks.
 - HK: akshare's stock_hk_hist — Tushare's hk_daily is hard-capped at
   10 calls/day on the free Pro tier (and 2/min within that), making it
   unusable for a HK watchlist beyond the first ~10 requests of the day.
@@ -33,6 +32,11 @@ from dotenv import load_dotenv
 from easy_tdx import Adjust, MacClient, Market, Period
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
+from store import (
+    connect as store_connect,
+    read_adjusted_klines,
+    read_latest_fundamental,
+)
 
 # ---------- bootstrap ------------------------------------------------------
 
@@ -181,8 +185,9 @@ def _report_rc(**kwargs):
 
 # ---------- easy-tdx (通达信) A-share datasource ----------------------------
 # Direct TCP to a 通达信 quote server: no token, no daily quota. Preferred for
-# A-share klines and realtime spot quotes; the Tushare/AkShare paths below are
-# automatic fallbacks. HK is unaffected and still served by AkShare.
+# A-share realtime spot quotes, and kept as a kline fallback when local
+# structured Tushare coverage is missing. HK is unaffected and still served by
+# AkShare.
 
 _TDX_MARKET = {"sh": Market.SH, "sz": Market.SZ, "bj": Market.BJ}
 _TDX_ADJUST = {"": Adjust.NONE, "qfq": Adjust.QFQ, "hfq": Adjust.HFQ}
@@ -331,6 +336,52 @@ def _attach_profit_yoy(out: dict[str, Any], ts_code: str, market: str) -> None:
         return
     if profit_yoy is not None:
         out["profit_yoy"] = profit_yoy
+
+
+def _local_tushare_klines(
+    ts_code: str,
+    market: str,
+    start: str,
+    end: str,
+    adjust: str,
+) -> list[dict[str, Any]] | None:
+    if market not in {"sh", "sz", "bj"}:
+        return None
+    try:
+        with store_connect() as conn:
+            rows = read_adjusted_klines(
+                conn,
+                ts_code=ts_code,
+                start_date=start,
+                end_date=end,
+                adjust=adjust,
+            )
+    except (sqlite3.Error, ValueError):
+        return None
+    return rows
+
+
+def _local_tushare_fundamental(ts_code: str, market: str) -> dict[str, Any] | None:
+    if market not in {"sh", "sz", "bj"}:
+        return None
+    try:
+        with store_connect() as conn:
+            return read_latest_fundamental(conn, ts_code=ts_code)
+    except sqlite3.Error:
+        return None
+
+
+def _fill_if_missing(out: dict[str, Any], key: str, value: Any) -> None:
+    if out.get(key) is None and value is not None:
+        out[key] = value
+
+
+def _has_complete_valuation(out: dict[str, Any]) -> bool:
+    return (
+        out.get("pe_ttm") is not None
+        and out.get("pb") is not None
+        and out.get("market_cap") is not None
+    )
 
 
 # ---------- models ---------------------------------------------------------
@@ -677,14 +728,20 @@ def klines(
 ):
     end = end or date.today().strftime("%Y%m%d")
     start, end = _date(start), _date(end)
-    key = f"kline:{symbol}:{start}:{end}:{adjust}"
+    key = f"kline:v2:{symbol}:{start}:{end}:{adjust}"
     cached = cache_get(key)
     if cached is not None:
         return cached
 
     ts_code, market = _to_ts_code(symbol)
 
-    # easy-tdx first for A-shares (no token/quota); Tushare is the fallback.
+    local_rows = _local_tushare_klines(ts_code, market, start, end, adjust)
+    if local_rows is not None:
+        cache_put(key, local_rows, seconds_until_next_trading_close())
+        return local_rows
+
+    # Keep easy-tdx as an A-share fallback. It is still the primary realtime
+    # spot source, but structured Tushare data owns historical bars when synced.
     if market in {"sh", "sz", "bj"}:
         tdx_rows = _tdx_klines(market, ts_code, start, end, adjust)
         if tdx_rows is not None:
@@ -740,7 +797,7 @@ def klines(
 
 @app.get("/fundamental", response_model=Fundamental)
 def fundamental(symbol: str):
-    key = f"fund:v2:{symbol}"
+    key = f"fund:v3:{symbol}"
     cached = cache_get(key)
     if cached is not None:
         return cached
@@ -748,20 +805,27 @@ def fundamental(symbol: str):
     ts_code, market = _to_ts_code(symbol)
     out: dict[str, Any] = {"symbol": symbol, "name": _resolve_name(ts_code, market)}
 
+    local_fundamental = _local_tushare_fundamental(ts_code, market)
+    if local_fundamental is not None:
+        out.update(local_fundamental)
+        if _has_complete_valuation(out):
+            if out.get("profit_yoy") is None:
+                _attach_profit_yoy(out, ts_code, market)
+            cache_put(key, out, 24 * 3600 if out.get("profit_yoy") is not None else 30)
+            return out
+
     ak_spot = _ak_a_spot(ts_code, market)
     if ak_spot is not None:
         out["name"] = str(ak_spot.get("名称") or out.get("name") or "")
         pe_ttm = _num_or_none(_ak_col(pd.Series(ak_spot), "市盈率-TTM", "市盈率-动态", "市盈率", "PE"))
         pb = _num_or_none(_ak_col(pd.Series(ak_spot), "市净率", "PB"))
         market_cap = _market_cap_to_yi(_num_or_none(_ak_col(pd.Series(ak_spot), "总市值")))
-        if pe_ttm is not None:
-            out["pe_ttm"] = pe_ttm
-        if pb is not None:
-            out["pb"] = pb
-        if market_cap is not None:
-            out["market_cap"] = market_cap
-        _attach_profit_yoy(out, ts_code, market)
-        if out.get("pe_ttm") is not None and out.get("pb") is not None and out.get("market_cap") is not None:
+        _fill_if_missing(out, "pe_ttm", pe_ttm)
+        _fill_if_missing(out, "pb", pb)
+        _fill_if_missing(out, "market_cap", market_cap)
+        if out.get("profit_yoy") is None:
+            _attach_profit_yoy(out, ts_code, market)
+        if _has_complete_valuation(out):
             cache_put(key, out, 24 * 3600 if out.get("profit_yoy") is not None else 30)
             return out
 
@@ -784,13 +848,14 @@ def fundamental(symbol: str):
     if df is not None and not df.empty:
         latest = df.sort_values("trade_date").iloc[-1]
         if pd.notna(latest.get("pe_ttm")):
-            out["pe_ttm"] = float(latest["pe_ttm"])
+            _fill_if_missing(out, "pe_ttm", float(latest["pe_ttm"]))
         if pd.notna(latest.get("pb")):
-            out["pb"] = float(latest["pb"])
+            _fill_if_missing(out, "pb", float(latest["pb"]))
         if pd.notna(latest.get("total_mv")):
             # tushare returns 万元 -> convert to 亿元
-            out["market_cap"] = float(latest["total_mv"]) / 1e4
-        _attach_profit_yoy(out, ts_code, market)
+            _fill_if_missing(out, "market_cap", float(latest["total_mv"]) / 1e4)
+        if out.get("profit_yoy") is None:
+            _attach_profit_yoy(out, ts_code, market)
 
     cache_put(key, out, 24 * 3600)
     return out

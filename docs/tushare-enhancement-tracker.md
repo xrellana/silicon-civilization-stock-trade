@@ -1,7 +1,7 @@
 # Tushare Enhancement Tracker
 
 Last updated: 2026-06-16
-Current focus: TE-02 Tushare-backed K-line and valuation reads
+Current focus: TE-03 Historical fundamentals API
 
 This file is the handoff point for multi-session development. New sessions should read `AGENTS.md` and this tracker first, then continue from the first item whose status is not `done`.
 
@@ -18,7 +18,7 @@ Status legend:
 |---|---|---|---|---|---|
 | TE-00 | Tushare capability audit | done | Local smoke test confirms available APIs, fields, sample rows, latency, and failures for the configured token. | `pyserver/scripts/*`, `pyserver/README.md` | `cd pyserver && uv run python scripts/tushare_smoke.py` |
 | TE-01 | Structured SQLite market data layer | done | Local tables exist for daily prices, adjustment factors, basic valuation data, financial indicators, and trade calendar; sync helpers write idempotently. | `pyserver/main.py` or `pyserver/store.py` | `python -m py_compile pyserver/main.py` plus sync smoke test |
-| TE-02 | Tushare-backed K-line and valuation reads | todo | `/klines` and `/fundamental` can read from structured local Tushare data before falling back to existing TDX/AkShare paths. | `pyserver/main.py`, `web/lib/pyserver.ts` | API smoke tests against 2-3 symbols |
+| TE-02 | Tushare-backed K-line and valuation reads | done | `/klines` and `/fundamental` can read from structured local Tushare data before falling back to existing TDX/AkShare paths. | `pyserver/main.py`, `pyserver/store.py`, `pyserver/scripts/te02_route_smoke.py` | API smoke tests against 2-3 symbols |
 | TE-03 | Historical fundamentals API | todo | `/fundamentals/history` returns point-in-time snapshots with `effective_date` and never exposes report-period data before disclosure. | `pyserver/main.py`, `web/lib/pyserver.ts` | Unit tests or API smoke test with known historical dates |
 | TE-04 | Backtest consumes historical fundamentals | todo | `/api/backtest` passes historical fundamentals into `SymbolSeries`; regression test proves future reports do not affect earlier rebalances. | `web/app/api/backtest/route.ts`, `web/lib/backtest.ts`, `web/test/backtest.test.ts` | `cd web && npm test` |
 | TE-05 | Rule scorer fundamental enhancement | todo | Rule-based scorer uses PEG, ROE/profitability, revenue growth, profit growth, and optional cash-flow quality when fields are present. | `web/lib/dashboardBacktest.ts`, `web/lib/deepseek.ts`, `web/test/dashboard.test.ts` | `cd web && npm test` |
@@ -85,7 +85,7 @@ Acceptance:
 
 ## TE-02 Tushare-Backed K-Line And Valuation Reads
 
-Status: todo
+Status: done
 
 Goal:
 Make Tushare local data the primary source for A-share historical daily bars and valuation fields, while preserving existing fallbacks.
@@ -96,6 +96,13 @@ Acceptance:
 - `/fundamental` can serve current valuation data from local `daily_basic` and financial growth data from `fina_indicator`.
 - TDX remains useful for realtime spot quotes.
 - AkShare remains a fallback, not the main A-share historical data path.
+
+Implemented:
+
+- `/klines` now checks local `stock_daily + adj_factor` first for A-share daily bars, with qfq/hfq/raw adjustment support and a coverage guard before falling back.
+- `/fundamental` now checks local `daily_basic + fina_indicator` first, then only fills missing valuation/growth fields from the existing AkShare/Tushare fallbacks.
+- Cache keys were versioned to `kline:v2` and `fund:v3` so existing response-cache rows do not mask the new source order.
+- Added `scripts/te02_route_smoke.py`, which disables upstream fallbacks and verifies route handlers can serve synced local rows.
 
 ## TE-03 Historical Fundamentals API
 
@@ -350,3 +357,43 @@ Blocked:
 Next:
 
 - Start with TE-02.
+
+## Session Note - 2026-06-16 TE-02
+
+Completed:
+
+- Implemented Tushare-backed local reads for `/klines` and `/fundamental`.
+- Added local qfq/hfq/raw kline construction from `stock_daily + adj_factor`.
+- Added current valuation and growth snapshots from `daily_basic + fina_indicator`.
+- Preserved TDX/AkShare/live Tushare fallbacks for missing or insufficient local coverage.
+- Added `scripts/te02_route_smoke.py` to prove local route reads work with upstream fallbacks disabled.
+
+Changed files:
+
+- `pyserver/main.py`
+- `pyserver/store.py`
+- `pyserver/scripts/te02_route_smoke.py`
+- `pyserver/README.md`
+- `docs/tushare-enhancement-tracker.md`
+
+Verification:
+
+- `cd pyserver && uv run python -m py_compile main.py store.py scripts\te02_route_smoke.py scripts\tushare_sync_smoke.py`
+- `cd pyserver && uv run python scripts\tushare_sync_smoke.py --symbol 601138.SH --start 20240101 --end 20260616`
+- `cd pyserver && uv run python scripts\tushare_sync_smoke.py --symbol 688256.SH --start 20240101 --end 20260616`
+- `cd pyserver && uv run python scripts\te02_route_smoke.py --symbols 300476,601138,688256 --start 20240101 --end 20260616`
+- HTTP smoke via temporary uvicorn on port 8014 for `300476`, `601138`, and `688256`: each returned 592 bars from `2024-01-02` to `2026-06-16` plus non-null `pe_ttm`, `pb`, `market_cap`, and `profit_yoy`.
+
+Audit notes:
+
+- The local route smoke temporarily disables TDX, AkShare, and live Tushare fallback helpers, so success proves the structured SQLite read path is sufficient for the synced symbols.
+- `uv run` needed escalation once because uv tried to initialize a user-level cache under `AppData\Local\uv`; the same smoke then completed successfully.
+- The temporary HTTP smoke also needed escalation because the sandbox blocked launching a background venv Python process.
+
+Blocked:
+
+- None.
+
+Next:
+
+- Start with TE-03.

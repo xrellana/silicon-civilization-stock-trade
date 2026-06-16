@@ -9,6 +9,7 @@ from __future__ import annotations
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -351,6 +352,123 @@ def table_counts(conn: sqlite3.Connection) -> dict[str, int]:
     }
 
 
+def read_adjusted_klines(
+    conn: sqlite3.Connection,
+    *,
+    ts_code: str,
+    start_date: str,
+    end_date: str,
+    adjust: str,
+) -> list[dict[str, float | str]] | None:
+    rows = conn.execute(
+        """
+        SELECT
+          d.trade_date,
+          d.open,
+          d.high,
+          d.low,
+          d.close,
+          d.vol,
+          a.adj_factor
+        FROM stock_daily d
+        LEFT JOIN adj_factor a
+          ON a.ts_code = d.ts_code AND a.trade_date = d.trade_date
+        WHERE d.ts_code = ? AND d.trade_date >= ? AND d.trade_date <= ?
+        ORDER BY d.trade_date
+        """,
+        (ts_code, start_date, end_date),
+    ).fetchall()
+    if not rows:
+        return None
+    if not _has_reasonable_coverage(rows[0][0], rows[-1][0], start_date, end_date):
+        return None
+
+    if adjust not in {"", "qfq", "hfq"}:
+        raise ValueError(f"Unsupported adjustment {adjust!r}")
+
+    factors: list[float | None] = [
+        None if row[6] is None else float(row[6])
+        for row in rows
+    ]
+    if adjust in {"qfq", "hfq"} and any(factor is None or factor <= 0 for factor in factors):
+        return None
+    qfq_base = factors[-1] if adjust == "qfq" else None
+    if adjust == "qfq" and (qfq_base is None or qfq_base <= 0):
+        return None
+
+    out: list[dict[str, float | str]] = []
+    for row, factor in zip(rows, factors):
+        trade_date, open_, high, low, close, vol, _ = row
+        prices = (open_, high, low, close)
+        if any(value is None for value in prices):
+            return None
+        multiplier = 1.0
+        if adjust == "qfq":
+            multiplier = float(factor) / float(qfq_base)
+        elif adjust == "hfq":
+            multiplier = float(factor)
+        out.append({
+            "date": _format_ymd(str(trade_date)),
+            "open": _round_price(float(open_) * multiplier),
+            "high": _round_price(float(high) * multiplier),
+            "low": _round_price(float(low) * multiplier),
+            "close": _round_price(float(close) * multiplier),
+            "volume": float(vol or 0),
+        })
+    return out
+
+
+def read_latest_fundamental(
+    conn: sqlite3.Connection,
+    *,
+    ts_code: str,
+) -> dict[str, float] | None:
+    out: dict[str, float] = {}
+    basic = conn.execute(
+        """
+        SELECT pe_ttm, pb, total_mv
+        FROM daily_basic
+        WHERE ts_code = ?
+        ORDER BY trade_date DESC
+        LIMIT 1
+        """,
+        (ts_code,),
+    ).fetchone()
+    if basic is not None:
+        pe_ttm, pb, total_mv = basic
+        _set_number(out, "pe_ttm", pe_ttm)
+        _set_number(out, "pb", pb)
+        if total_mv is not None:
+            # Tushare daily_basic total_mv is in 10k CNY; API returns 100M CNY.
+            out["market_cap"] = float(total_mv) / 1e4
+
+    indicator = conn.execute(
+        """
+        SELECT
+          netprofit_yoy,
+          q_netprofit_yoy,
+          q_profit_yoy,
+          or_yoy,
+          q_sales_yoy
+        FROM fina_indicator
+        WHERE ts_code = ?
+        ORDER BY ann_date DESC, end_date DESC
+        LIMIT 1
+        """,
+        (ts_code,),
+    ).fetchone()
+    if indicator is not None:
+        netprofit_yoy, q_netprofit_yoy, q_profit_yoy, or_yoy, q_sales_yoy = indicator
+        profit_yoy = _first_number(netprofit_yoy, q_netprofit_yoy, q_profit_yoy)
+        revenue_yoy = _first_number(or_yoy, q_sales_yoy)
+        if profit_yoy is not None:
+            out["profit_yoy"] = profit_yoy
+        if revenue_yoy is not None:
+            out["revenue_yoy"] = revenue_yoy
+
+    return out or None
+
+
 def _clean_value(value: Any) -> Any:
     if value is None:
         return None
@@ -362,3 +480,48 @@ def _clean_value(value: Any) -> Any:
         except (TypeError, ValueError):
             pass
     return value
+
+
+def _format_ymd(value: str) -> str:
+    return f"{value[:4]}-{value[4:6]}-{value[6:]}"
+
+
+def _round_price(value: float) -> float:
+    return round(value, 4)
+
+
+def _set_number(out: dict[str, float], key: str, value: Any) -> None:
+    if value is not None:
+        out[key] = float(value)
+
+
+def _first_number(*values: Any) -> float | None:
+    for value in values:
+        if value is not None:
+            return float(value)
+    return None
+
+
+def _has_reasonable_coverage(
+    first_trade_date: str,
+    last_trade_date: str,
+    start_date: str,
+    end_date: str,
+) -> bool:
+    """Reject obvious partial local ranges so callers can use live fallbacks."""
+    try:
+        start = _parse_ymd(start_date)
+        end = _parse_ymd(end_date)
+        first = _parse_ymd(first_trade_date)
+        last = _parse_ymd(last_trade_date)
+    except ValueError:
+        return False
+    if first > start + timedelta(days=10):
+        return False
+    if last < end - timedelta(days=10):
+        return False
+    return True
+
+
+def _parse_ymd(value: str) -> datetime:
+    return datetime.strptime(value, "%Y%m%d")
