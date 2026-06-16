@@ -45,7 +45,14 @@ async function loadSignals() {
               pe_ttm: fund.pe_ttm,
               pb: fund.pb,
               market_cap: fund.market_cap,
+              revenue_yoy: fund.revenue_yoy,
               profit_yoy: fund.profit_yoy,
+              q_revenue_yoy: fund.q_revenue_yoy,
+              q_profit_yoy: fund.q_profit_yoy,
+              roe: fund.roe,
+              gross_margin: fund.gross_margin,
+              net_margin: fund.net_margin,
+              ocf_to_profit: fund.ocf_to_profit,
             }
           : undefined,
       };

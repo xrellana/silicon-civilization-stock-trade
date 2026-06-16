@@ -445,11 +445,15 @@ def read_latest_fundamental(
     indicator = conn.execute(
         """
         SELECT
+          roe,
+          grossprofit_margin,
+          netprofit_margin,
           netprofit_yoy,
           q_netprofit_yoy,
           q_profit_yoy,
           or_yoy,
-          q_sales_yoy
+          q_sales_yoy,
+          ocf_to_profit
         FROM fina_indicator
         WHERE ts_code = ?
         ORDER BY ann_date DESC, end_date DESC
@@ -458,13 +462,32 @@ def read_latest_fundamental(
         (ts_code,),
     ).fetchone()
     if indicator is not None:
-        netprofit_yoy, q_netprofit_yoy, q_profit_yoy, or_yoy, q_sales_yoy = indicator
+        (
+            roe,
+            grossprofit_margin,
+            netprofit_margin,
+            netprofit_yoy,
+            q_netprofit_yoy,
+            q_profit_yoy,
+            or_yoy,
+            q_sales_yoy,
+            ocf_to_profit,
+        ) = indicator
         profit_yoy = _first_number(netprofit_yoy, q_netprofit_yoy, q_profit_yoy)
         revenue_yoy = _first_number(or_yoy, q_sales_yoy)
+        q_profit = _first_number(q_netprofit_yoy, q_profit_yoy)
         if profit_yoy is not None:
             out["profit_yoy"] = profit_yoy
         if revenue_yoy is not None:
             out["revenue_yoy"] = revenue_yoy
+        if q_profit is not None:
+            out["q_profit_yoy"] = q_profit
+        if q_sales_yoy is not None:
+            out["q_revenue_yoy"] = float(q_sales_yoy)
+        _set_number(out, "roe", roe)
+        _set_number(out, "gross_margin", grossprofit_margin)
+        _set_number(out, "net_margin", netprofit_margin)
+        _set_number(out, "ocf_to_profit", ocf_to_profit)
 
     return out or None
 
@@ -489,6 +512,7 @@ def read_historical_fundamentals(
           end_date,
           roe,
           grossprofit_margin,
+          netprofit_margin,
           netprofit_yoy,
           q_netprofit_yoy,
           q_profit_yoy,
@@ -511,6 +535,7 @@ def read_historical_fundamentals(
             report_end_date,
             roe,
             grossprofit_margin,
+            netprofit_margin,
             netprofit_yoy,
             q_netprofit_yoy,
             q_profit_yoy,
@@ -550,10 +575,14 @@ def read_historical_fundamentals(
 
         revenue_yoy = _first_number(or_yoy, q_sales_yoy)
         profit_yoy = _first_number(netprofit_yoy, q_netprofit_yoy, q_profit_yoy)
+        q_profit = _first_number(q_netprofit_yoy, q_profit_yoy)
         _set_optional_number(snapshot, "revenue_yoy", revenue_yoy)
         _set_optional_number(snapshot, "profit_yoy", profit_yoy)
+        _set_optional_number(snapshot, "q_revenue_yoy", q_sales_yoy)
+        _set_optional_number(snapshot, "q_profit_yoy", q_profit)
         _set_optional_number(snapshot, "roe", roe)
         _set_optional_number(snapshot, "gross_margin", grossprofit_margin)
+        _set_optional_number(snapshot, "net_margin", netprofit_margin)
         _set_optional_number(snapshot, "ocf_to_profit", ocf_to_profit)
         out.append(snapshot)
 

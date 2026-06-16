@@ -38,6 +38,12 @@ export interface FundamentalSnapshot {
   market_cap?: number | null;
   revenue_yoy?: number | null;
   profit_yoy?: number | null;
+  q_revenue_yoy?: number | null;
+  q_profit_yoy?: number | null;
+  roe?: number | null;
+  gross_margin?: number | null;
+  net_margin?: number | null;
+  ocf_to_profit?: number | null;
   /** The date this fundamental snapshot becomes known (e.g. announcement date). */
   effective_date?: string;
 }

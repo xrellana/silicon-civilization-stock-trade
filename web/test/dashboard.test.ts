@@ -58,6 +58,76 @@ test("ruleBasedScorer ranks higher momentum and lower PEG as buys", async () => 
   assert.equal(signals[0].symbol, "LOWPEG");
 });
 
+test("ruleBasedScorer uses quality growth and cash-flow fundamentals", async () => {
+  const scorer = ruleBasedScorer();
+  const closes = Array.from({ length: 30 }, (_, i) => 100 + i * 0.1);
+  const snapshots = [
+    {
+      symbol: "QUALITY",
+      name: "Quality",
+      theme: "T",
+      closes,
+      fundamental: {
+        pe_ttm: 30,
+        pb: 3,
+        market_cap: 300,
+        revenue_yoy: 35,
+        profit_yoy: 30,
+        roe: 24,
+        gross_margin: 42,
+        net_margin: 18,
+        ocf_to_profit: 1.2,
+      },
+    },
+    {
+      symbol: "WEAK",
+      name: "Weak",
+      theme: "T",
+      closes,
+      fundamental: {
+        pe_ttm: 30,
+        pb: 3,
+        market_cap: 300,
+        revenue_yoy: 5,
+        profit_yoy: 30,
+        roe: 5,
+        gross_margin: 12,
+        net_margin: 2,
+        ocf_to_profit: 0.1,
+      },
+    },
+  ];
+  const signals = await scorer(snapshots, { asOf: "2025-02-01", mode: "backtest" });
+  assert.equal(signals.length, 2);
+  assert.equal(signals[0].symbol, "QUALITY");
+  assert.ok(signals[0].confidence > signals[1].confidence);
+  assert.match(signals[0].rationale, /ROE24\.0%/);
+  assert.ok(signals[0].rationale.length < 80, "rationale should stay short");
+});
+
+test("ruleBasedScorer degrades gracefully when fundamentals are missing", async () => {
+  const scorer = ruleBasedScorer();
+  const snapshots = [
+    {
+      symbol: "UP",
+      name: "Up",
+      theme: "T",
+      closes: Array.from({ length: 30 }, (_, i) => 100 + i),
+    },
+    {
+      symbol: "FLAT",
+      name: "Flat",
+      theme: "T",
+      closes: Array.from({ length: 30 }, () => 100),
+    },
+  ];
+  const signals = await scorer(snapshots, { asOf: "2025-02-01", mode: "backtest" });
+  assert.equal(signals.length, 2);
+  assert.equal(signals[0].symbol, "UP");
+  assert.ok(Number.isFinite(signals[0].confidence));
+  assert.ok(signals[0].confidence > 0);
+});
+
 test("autoSellUnselected rotates portfolio to top-scoring names", async () => {
   const scorer = ruleBasedScorer();
   // A trends up strongly; B flat.

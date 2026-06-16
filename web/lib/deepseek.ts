@@ -94,7 +94,14 @@ export interface SymbolSnapshot {
     pe_ttm?: number | null;
     pb?: number | null;
     market_cap?: number | null;
+    revenue_yoy?: number | null;
     profit_yoy?: number | null;
+    q_revenue_yoy?: number | null;
+    q_profit_yoy?: number | null;
+    roe?: number | null;
+    gross_margin?: number | null;
+    net_margin?: number | null;
+    ocf_to_profit?: number | null;
   };
 }
 
@@ -141,7 +148,7 @@ export async function scoreSymbols(
   if (snapshots.length === 0) return [];
   const userPayload = {
     as_of: opts.asOf ?? new Date().toISOString().slice(0, 10),
-    scoring_rule: "40/30/30 三维平衡：基本面(PEG=pe_ttm/profit_yoy_pct,越低越优)40%、主题景气30%、价格动量30%。任一维度强势可作买入触发。",
+    scoring_rule: "40/30/30 三维平衡：基本面40%(PEG/PE/PB/市值合理性、ROE/利润率/现金流质量、营收与利润增速)、主题景气30%、价格动量30%。缺失字段忽略，不要编造。",
     symbols: snapshots.map((s) => ({
       symbol: s.symbol,
       name: s.name ?? undefined,
@@ -151,7 +158,14 @@ export async function scoreSymbols(
       pe_ttm: s.fundamental?.pe_ttm ?? null,
       pb: s.fundamental?.pb ?? null,
       market_cap_yi: s.fundamental?.market_cap ?? null,
+      revenue_yoy_pct: s.fundamental?.revenue_yoy ?? null,
       profit_yoy_pct: s.fundamental?.profit_yoy ?? null,
+      q_revenue_yoy_pct: s.fundamental?.q_revenue_yoy ?? null,
+      q_profit_yoy_pct: s.fundamental?.q_profit_yoy ?? null,
+      roe_pct: s.fundamental?.roe ?? null,
+      gross_margin_pct: s.fundamental?.gross_margin ?? null,
+      net_margin_pct: s.fundamental?.net_margin ?? null,
+      ocf_to_profit: s.fundamental?.ocf_to_profit ?? null,
       peg: calcPeg(s.fundamental?.pe_ttm, s.fundamental?.profit_yoy),
     })),
   };

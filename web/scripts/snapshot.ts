@@ -201,7 +201,19 @@ async function main() {
         theme: e.theme,
         closes: klines.map((k) => k.close),
         fundamental: fund
-          ? { pe_ttm: fund.pe_ttm, pb: fund.pb, market_cap: fund.market_cap }
+          ? {
+              pe_ttm: fund.pe_ttm,
+              pb: fund.pb,
+              market_cap: fund.market_cap,
+              revenue_yoy: fund.revenue_yoy,
+              profit_yoy: fund.profit_yoy,
+              q_revenue_yoy: fund.q_revenue_yoy,
+              q_profit_yoy: fund.q_profit_yoy,
+              roe: fund.roe,
+              gross_margin: fund.gross_margin,
+              net_margin: fund.net_margin,
+              ocf_to_profit: fund.ocf_to_profit,
+            }
           : undefined,
       };
     });
@@ -215,6 +227,12 @@ async function main() {
         pe_ttm: s.fundamental?.pe_ttm ?? null,
         pb: s.fundamental?.pb ?? null,
         market_cap: s.fundamental?.market_cap ?? null,
+        revenue_yoy: s.fundamental?.revenue_yoy ?? null,
+        profit_yoy: s.fundamental?.profit_yoy ?? null,
+        roe: s.fundamental?.roe ?? null,
+        gross_margin: s.fundamental?.gross_margin ?? null,
+        net_margin: s.fundamental?.net_margin ?? null,
+        ocf_to_profit: s.fundamental?.ocf_to_profit ?? null,
       })),
       signals,
     });

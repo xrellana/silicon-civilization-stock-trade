@@ -1,7 +1,7 @@
 # Tushare Enhancement Tracker
 
 Last updated: 2026-06-16
-Current focus: TE-05 Rule scorer fundamental enhancement
+Current focus: TE-06 Real A-share trading constraints
 
 This file is the handoff point for multi-session development. New sessions should read `AGENTS.md` and this tracker first, then continue from the first item whose status is not `done`.
 
@@ -21,7 +21,7 @@ Status legend:
 | TE-02 | Tushare-backed K-line and valuation reads | done | `/klines` and `/fundamental` can read from structured local Tushare data before falling back to existing TDX/AkShare paths. | `pyserver/main.py`, `pyserver/store.py`, `pyserver/scripts/te02_route_smoke.py` | API smoke tests against 2-3 symbols |
 | TE-03 | Historical fundamentals API | done | `/fundamentals/history` returns point-in-time snapshots with `effective_date` and never exposes report-period data before disclosure. | `pyserver/main.py`, `web/lib/pyserver.ts` | Unit tests or API smoke test with known historical dates |
 | TE-04 | Backtest consumes historical fundamentals | done | `/api/backtest` passes historical fundamentals into `SymbolSeries`; regression test proves future reports do not affect earlier rebalances. | `web/app/api/backtest/route.ts`, `web/lib/backtest.ts`, `web/test/backtest.test.ts` | `cd web && npm test` |
-| TE-05 | Rule scorer fundamental enhancement | todo | Rule-based scorer uses PEG, ROE/profitability, revenue growth, profit growth, and optional cash-flow quality when fields are present. | `web/lib/dashboardBacktest.ts`, `web/lib/deepseek.ts`, `web/test/dashboard.test.ts` | `cd web && npm test` |
+| TE-05 | Rule scorer fundamental enhancement | done | Rule-based scorer uses PEG, ROE/profitability, revenue growth, profit growth, and optional cash-flow quality when fields are present. | `web/lib/dashboardBacktest.ts`, `web/lib/deepseek.ts`, `web/test/dashboard.test.ts` | `cd web && npm test` |
 | TE-06 | Real A-share trading constraints | todo | Backtest uses real limit-up/limit-down and suspension data where available instead of only board-level heuristics. | `pyserver/main.py`, `web/lib/backtest.ts`, `web/test/backtest.test.ts` | `cd web && npm test` |
 | TE-07 | Money-flow and research revision factors | todo | Strategy inputs include Tushare money flow and sell-side revision signals without breaking existing signal pages when data is missing. | `pyserver/main.py`, `web/lib/deepseek.ts`, `web/app/signals/page.tsx` | API smoke tests plus `cd web && npm test` |
 | TE-08 | Dashboard data automation | todo | Dashboard build no longer requires agent-only kimi-datasource CSVs; it can build from local Tushare-backed data. | `web/lib/dashboardData.ts`, `web/scripts/build-dashboard.ts`, `AGENTS.md`, `README.md` | `cd web && npx tsx scripts/build-dashboard.ts` |
@@ -181,7 +181,7 @@ Implemented:
 
 ## TE-05 Rule Scorer Fundamental Enhancement
 
-Status: todo
+Status: done
 
 Goal:
 Improve deterministic scoring before adding more LLM complexity.
@@ -199,6 +199,16 @@ Acceptance:
 - Missing fields degrade gracefully.
 - Existing tests continue to pass.
 - Rationale text remains short and readable in the UI.
+
+Implemented:
+
+- Reworked the dashboard rule scorer's 40% fundamental component into valuation, quality, and growth groups.
+- Valuation now uses PEG plus PE/PB rank and a market-cap sanity score.
+- Quality now uses ROE, gross margin, net margin, and optional operating cash flow to net profit when available.
+- Growth now uses revenue YoY, profit YoY, and optional quarterly acceleration fields when available.
+- Missing fundamental fields are ignored within their factor group; symbols with no fundamentals receive a neutral fundamental score so price/theme momentum can still rank them.
+- `/fundamental` and `/fundamentals/history` response models now expose local Tushare quality, cash-flow, and quarterly growth fields when the structured tables contain them.
+- DeepSeek scoring payloads now include the same expanded fundamental fields for live signal scoring.
 
 ## TE-06 Real A-Share Trading Constraints
 
@@ -488,3 +498,42 @@ Blocked:
 Next:
 
 - Start with TE-05.
+
+## Session Note - 2026-06-16 TE-05
+
+Completed:
+
+- Implemented TE-05 rule scorer fundamental enhancement.
+- Expanded deterministic dashboard scoring to use valuation, profitability/quality, growth, and optional cash-flow quality factors.
+- Added graceful missing-field handling with a neutral fallback fundamental score.
+- Exposed local Tushare quality, cash-flow, and quarterly growth fields through pyserver fundamental responses and web client types.
+- Updated DeepSeek live scoring payloads to include the same expanded fundamental fields.
+- Updated current focus to TE-06.
+
+Changed files:
+
+- `pyserver/main.py`
+- `pyserver/store.py`
+- `web/app/signals/page.tsx`
+- `web/lib/backtest.ts`
+- `web/lib/dashboardBacktest.ts`
+- `web/lib/deepseek.ts`
+- `web/lib/pyserver.ts`
+- `web/scripts/snapshot.ts`
+- `web/test/dashboard.test.ts`
+- `docs/tushare-enhancement-tracker.md`
+
+Verification:
+
+- `cd pyserver && uv run python -m py_compile main.py store.py`
+- `cd web && .\node_modules\.bin\tsc --noEmit`
+- `cd web && node --test --import tsx test\dashboard.test.ts` (5 passed)
+- `cd web && npm test` was attempted; 34 tests passed, and the remaining 13 failures were the same missing `better-sqlite3` native binding issue under local Node v24.15.0.
+
+Blocked:
+
+- Full web test suite remains blocked in this environment by the missing `better-sqlite3` native binding.
+
+Next:
+
+- Start with TE-06.

@@ -3,7 +3,7 @@
 // and do not consume LLM tokens.
 //
 // Scoring weights follow the DeepSeek system prompt in lib/deepseek.ts:
-//   40% fundamentals (PEG + profit growth / valuation match)
+//   40% fundamentals (valuation + quality + growth)
 //   30% theme momentum (average 20-day return of the sub-theme)
 //   30% price momentum (individual 20-day return vs 20-day MA)
 //
@@ -31,23 +31,63 @@ interface ScoredStock {
   theme?: string;
   momentum20: number;
   maRatio: number;
+  peTtm: number | null;
+  pb: number | null;
+  marketCap: number | null;
   peg: number | null;
-  fundamentalRaw: number | null;
+  revenueYoy: number | null;
+  profitYoy: number | null;
+  qRevenueYoy: number | null;
+  qProfitYoy: number | null;
+  roe: number | null;
+  grossMargin: number | null;
+  netMargin: number | null;
+  ocfToProfit: number | null;
 }
 
-function rankNormalize(values: (number | null)[]): number[] {
+function finiteOrNull(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) ? value : null;
+}
+
+function positiveOrNull(value: number | null | undefined): number | null {
+  const n = finiteOrNull(value);
+  return n != null && n > 0 ? n : null;
+}
+
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, value));
+}
+
+function weightedAverage(values: Array<[number | null | undefined, number]>): number | null {
+  let total = 0;
+  let weight = 0;
+  for (const [value, w] of values) {
+    if (value == null || !Number.isFinite(value) || w <= 0) continue;
+    total += value * w;
+    weight += w;
+  }
+  return weight > 0 ? total / weight : null;
+}
+
+function rankScores(
+  values: Array<number | null | undefined>,
+  direction: "higher" | "lower" = "higher",
+): Array<number | null> {
   const valid = values
-    .map((v, i) => ({ v, i }))
-    .filter((x): x is { v: number; i: number } => x.v != null);
-  if (valid.length === 0) return values.map(() => 0);
-  valid.sort((a, b) => a.v - b.v);
-  const ranks = new Array<number>(values.length).fill(0);
-  // Average-rank ties so identical values receive identical scores.
+    .map((value, i) => {
+      const n = finiteOrNull(value);
+      return n == null ? null : { value: direction === "higher" ? n : -n, i };
+    })
+    .filter((x): x is { value: number; i: number } => x !== null);
+  if (valid.length === 0) return values.map(() => null);
+  valid.sort((a, b) => a.value - b.value);
+
+  const ranks = new Array<number | null>(values.length).fill(null);
   let start = 0;
   for (let i = 1; i <= valid.length; i++) {
-    if (i === valid.length || valid[i].v !== valid[start].v) {
+    if (i === valid.length || valid[i].value !== valid[start].value) {
       const avgRank = (start + i - 1) / 2;
-      const normalized = avgRank / Math.max(valid.length - 1, 1);
+      const normalized = valid.length === 1 ? 0.5 : avgRank / (valid.length - 1);
       for (let j = start; j < i; j++) {
         ranks[valid[j].i] = normalized;
       }
@@ -55,6 +95,24 @@ function rankNormalize(values: (number | null)[]): number[] {
     }
   }
   return ranks;
+}
+
+function marketCapSanityScore(marketCapYi: number | null): number | null {
+  if (marketCapYi == null || marketCapYi <= 0) return null;
+  if (marketCapYi < 30) return 0.2;
+  if (marketCapYi < 80) return 0.55;
+  if (marketCapYi <= 2500) return 1;
+  if (marketCapYi <= 6000) return 0.75;
+  return 0.55;
+}
+
+function cashFlowQualityScore(ocfToProfit: number | null): number | null {
+  if (ocfToProfit == null) return null;
+  return clamp01((ocfToProfit + 0.2) / 1.2);
+}
+
+function pctText(value: number | null, digits = 1): string | null {
+  return value == null ? null : `${value.toFixed(digits)}%`;
 }
 
 /** Build a scorer that ranks the universe by the 40/30/30 rule. */
@@ -72,21 +130,18 @@ export function ruleBasedScorer(options: RuleBasedScorerOptions = {}): Scorer {
     const scored: ScoredStock[] = [];
     for (const s of snapshots) {
       const closes = s.closes;
-      if (closes.length < minCloses) continue;
+      if (closes.length < minCloses || closes.length <= momentumDays) continue;
       const current = closes[closes.length - 1];
       const past = closes[closes.length - 1 - momentumDays];
+      if (current <= 0 || past <= 0) continue;
       const momentum20 = current / past - 1;
       const ma20 = closes.slice(-momentumDays).reduce((a, b) => a + b, 0) / momentumDays;
-      const maRatio = current / ma20;
+      const maRatio = ma20 > 0 ? current / ma20 : 1;
 
-      const pe = s.fundamental?.pe_ttm;
-      const profitYoy = s.fundamental?.profit_yoy;
-      let peg: number | null = null;
-      let fundamentalRaw: number | null = null;
-      if (pe != null && pe > 0 && profitYoy != null && profitYoy > 0) {
-        peg = pe / profitYoy;
-        fundamentalRaw = peg > 0 ? 1 / peg : null;
-      }
+      const peTtm = positiveOrNull(s.fundamental?.pe_ttm);
+      const profitYoy = finiteOrNull(s.fundamental?.profit_yoy);
+      const profitYoyForPeg = positiveOrNull(s.fundamental?.profit_yoy);
+      const peg = peTtm != null && profitYoyForPeg != null ? peTtm / profitYoyForPeg : null;
 
       scored.push({
         symbol: s.symbol,
@@ -94,8 +149,18 @@ export function ruleBasedScorer(options: RuleBasedScorerOptions = {}): Scorer {
         theme: s.theme,
         momentum20,
         maRatio,
+        peTtm,
+        pb: positiveOrNull(s.fundamental?.pb),
+        marketCap: positiveOrNull(s.fundamental?.market_cap),
         peg,
-        fundamentalRaw,
+        revenueYoy: finiteOrNull(s.fundamental?.revenue_yoy),
+        profitYoy,
+        qRevenueYoy: finiteOrNull(s.fundamental?.q_revenue_yoy),
+        qProfitYoy: finiteOrNull(s.fundamental?.q_profit_yoy),
+        roe: finiteOrNull(s.fundamental?.roe),
+        grossMargin: finiteOrNull(s.fundamental?.gross_margin),
+        netMargin: finiteOrNull(s.fundamental?.net_margin),
+        ocfToProfit: finiteOrNull(s.fundamental?.ocf_to_profit),
       });
     }
     if (scored.length === 0) return [];
@@ -104,7 +169,7 @@ export function ruleBasedScorer(options: RuleBasedScorerOptions = {}): Scorer {
     const themeSum = new Map<string, number>();
     const themeCount = new Map<string, number>();
     for (const s of scored) {
-      const theme = s.theme || "未分类";
+      const theme = s.theme || "unclassified";
       themeSum.set(theme, (themeSum.get(theme) ?? 0) + s.momentum20);
       themeCount.set(theme, (themeCount.get(theme) ?? 0) + 1);
     }
@@ -113,27 +178,87 @@ export function ruleBasedScorer(options: RuleBasedScorerOptions = {}): Scorer {
       themeAvg.set(theme, sum / (themeCount.get(theme) ?? 1));
     }
 
-    // Normalize each component by rank so weights are regime-invariant.
-    const fScores = rankNormalize(scored.map((s) => s.fundamentalRaw));
-    const pScores = rankNormalize(scored.map((s) => s.momentum20));
-    const tScores = rankNormalize(
-      scored.map((s) => themeAvg.get(s.theme || "未分类") ?? 0),
+    const pegScores = rankScores(scored.map((s) => s.peg), "lower");
+    const peScores = rankScores(scored.map((s) => s.peTtm), "lower");
+    const pbScores = rankScores(scored.map((s) => s.pb), "lower");
+    const revenueScores = rankScores(scored.map((s) => s.revenueYoy), "higher");
+    const profitScores = rankScores(scored.map((s) => s.profitYoy), "higher");
+    const qRevenueAccelerationScores = rankScores(
+      scored.map((s) =>
+        s.qRevenueYoy != null && s.revenueYoy != null ? s.qRevenueYoy - s.revenueYoy : null,
+      ),
+      "higher",
+    );
+    const qProfitAccelerationScores = rankScores(
+      scored.map((s) =>
+        s.qProfitYoy != null && s.profitYoy != null ? s.qProfitYoy - s.profitYoy : null,
+      ),
+      "higher",
+    );
+    const roeScores = rankScores(scored.map((s) => s.roe), "higher");
+    const grossMarginScores = rankScores(scored.map((s) => s.grossMargin), "higher");
+    const netMarginScores = rankScores(scored.map((s) => s.netMargin), "higher");
+    const momentumScores = rankScores(scored.map((s) => s.momentum20), "higher");
+    const maScores = rankScores(scored.map((s) => s.maRatio), "higher");
+    const themeScores = rankScores(
+      scored.map((s) => themeAvg.get(s.theme || "unclassified") ?? 0),
+      "higher",
     );
 
+    const fScores = scored.map((s, i) => {
+      const valuation = weightedAverage([
+        [pegScores[i], 0.5],
+        [peScores[i], 0.2],
+        [pbScores[i], 0.2],
+        [marketCapSanityScore(s.marketCap), 0.1],
+      ]);
+      const quality = weightedAverage([
+        [roeScores[i], 0.4],
+        [grossMarginScores[i], 0.25],
+        [netMarginScores[i], 0.25],
+        [cashFlowQualityScore(s.ocfToProfit), 0.1],
+      ]);
+      const growth = weightedAverage([
+        [profitScores[i], 0.45],
+        [revenueScores[i], 0.35],
+        [qProfitAccelerationScores[i], 0.1],
+        [qRevenueAccelerationScores[i], 0.1],
+      ]);
+      return weightedAverage([
+        [valuation, 0.4],
+        [quality, 0.3],
+        [growth, 0.3],
+      ]) ?? 0.5;
+    });
+    const pScores = scored.map((_, i) =>
+      weightedAverage([
+        [momentumScores[i], 0.7],
+        [maScores[i], 0.3],
+      ]) ?? 0.5,
+    );
+    const tScores = themeScores.map((score) => score ?? 0.5);
+
+    const denominator = totalWeight > 0 ? totalWeight : 1;
     const signals: Signal[] = scored.map((s, i) => {
       const total =
         (fundamentalWeight * fScores[i] +
           themeWeight * tScores[i] +
           priceWeight * pScores[i]) /
-        totalWeight;
-      const pegText = s.peg != null ? s.peg.toFixed(2) : "-";
-      const momText = `${(s.momentum20 * 100).toFixed(1)}%`;
+        denominator;
+      const reason = [
+        `F${Math.round(fScores[i] * 100)}`,
+        s.peg != null ? `PEG${s.peg.toFixed(2)}` : null,
+        pctText(s.roe) ? `ROE${pctText(s.roe)}` : null,
+        pctText(s.revenueYoy) ? `Rev${pctText(s.revenueYoy)}` : null,
+        `Mom${pctText(s.momentum20 * 100)}`,
+        `Theme${Math.round(tScores[i] * 100)}`,
+      ].filter((part): part is string => part != null);
       return {
         symbol: s.symbol,
         action: "buy",
-        confidence: Math.max(0, Math.min(1, total)),
+        confidence: clamp01(total),
         size: 1,
-        rationale: `PEG${pegText} 动量${momText} 主题${(tScores[i] * 100).toFixed(0)}分`,
+        rationale: reason.join(" "),
       };
     });
 

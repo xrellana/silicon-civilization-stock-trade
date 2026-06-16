@@ -405,6 +405,12 @@ class Fundamental(BaseModel):
     market_cap: float | None = None  # 亿元
     revenue_yoy: float | None = None
     profit_yoy: float | None = None
+    q_revenue_yoy: float | None = None
+    q_profit_yoy: float | None = None
+    roe: float | None = None
+    gross_margin: float | None = None
+    net_margin: float | None = None
+    ocf_to_profit: float | None = None
 
 
 class HistoricalFundamental(BaseModel):
@@ -416,8 +422,11 @@ class HistoricalFundamental(BaseModel):
     market_cap: float | None = None
     revenue_yoy: float | None = None
     profit_yoy: float | None = None
+    q_revenue_yoy: float | None = None
+    q_profit_yoy: float | None = None
     roe: float | None = None
     gross_margin: float | None = None
+    net_margin: float | None = None
     ocf_to_profit: float | None = None
 
 
@@ -812,7 +821,7 @@ def klines(
 
 @app.get("/fundamental", response_model=Fundamental)
 def fundamental(symbol: str):
-    key = f"fund:v3:{symbol}"
+    key = f"fund:v4:{symbol}"
     cached = cache_get(key)
     if cached is not None:
         return cached
@@ -884,7 +893,7 @@ def fundamentals_history(
 ):
     end = end or date.today().strftime("%Y%m%d")
     start, end = _date(start), _date(end)
-    key = f"fundhist:v1:{symbol}:{start}:{end}"
+    key = f"fundhist:v2:{symbol}:{start}:{end}"
     cached = cache_get(key)
     if cached is not None:
         return cached
