@@ -24,3 +24,36 @@ test("fetchAnalysts sends one deduped batch request", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test("fetchHistoricalFundamentals calls history endpoint with date range", async () => {
+  const calls: string[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    calls.push(String(input));
+    return new Response(JSON.stringify([
+      {
+        symbol: "300476",
+        effective_date: "2024-04-26",
+        report_date: "2023-12-31",
+        pe_ttm: 35.2,
+      },
+    ]), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }) as typeof fetch;
+
+  try {
+    const { fetchHistoricalFundamentals } = await import("../lib/pyserver");
+    const out = await fetchHistoricalFundamentals("300476", "20240101", "20260616");
+    assert.equal(out[0].effective_date, "2024-04-26");
+    assert.equal(calls.length, 1);
+    const url = new URL(calls[0]);
+    assert.equal(url.pathname, "/fundamentals/history");
+    assert.equal(url.searchParams.get("symbol"), "300476");
+    assert.equal(url.searchParams.get("start"), "20240101");
+    assert.equal(url.searchParams.get("end"), "20260616");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

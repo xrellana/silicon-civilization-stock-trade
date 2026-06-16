@@ -35,6 +35,7 @@ from pydantic import BaseModel
 from store import (
     connect as store_connect,
     read_adjusted_klines,
+    read_historical_fundamentals,
     read_latest_fundamental,
 )
 
@@ -404,6 +405,20 @@ class Fundamental(BaseModel):
     market_cap: float | None = None  # 亿元
     revenue_yoy: float | None = None
     profit_yoy: float | None = None
+
+
+class HistoricalFundamental(BaseModel):
+    symbol: str
+    effective_date: str
+    report_date: str
+    pe_ttm: float | None = None
+    pb: float | None = None
+    market_cap: float | None = None
+    revenue_yoy: float | None = None
+    profit_yoy: float | None = None
+    roe: float | None = None
+    gross_margin: float | None = None
+    ocf_to_profit: float | None = None
 
 
 class Analyst(BaseModel):
@@ -857,6 +872,43 @@ def fundamental(symbol: str):
         if out.get("profit_yoy") is None:
             _attach_profit_yoy(out, ts_code, market)
 
+    cache_put(key, out, 24 * 3600)
+    return out
+
+
+@app.get("/fundamentals/history", response_model=list[HistoricalFundamental])
+def fundamentals_history(
+    symbol: str = Query(..., description="e.g. 300476, sh600519"),
+    start: str = Query("20230101"),
+    end: str | None = Query(None),
+):
+    end = end or date.today().strftime("%Y%m%d")
+    start, end = _date(start), _date(end)
+    key = f"fundhist:v1:{symbol}:{start}:{end}"
+    cached = cache_get(key)
+    if cached is not None:
+        return cached
+    if start > end:
+        cache_put(key, [], 3600)
+        return []
+
+    ts_code, market = _to_ts_code(symbol)
+    if market not in {"sh", "sz", "bj"}:
+        cache_put(key, [], 24 * 3600)
+        return []
+
+    try:
+        with store_connect() as conn:
+            rows = read_historical_fundamentals(
+                conn,
+                ts_code=ts_code,
+                start_date=start,
+                end_date=end,
+            )
+    except sqlite3.Error as exc:
+        raise HTTPException(500, f"local store error: {exc}") from exc
+
+    out: list[dict[str, Any]] = [{"symbol": symbol, **row} for row in rows]
     cache_put(key, out, 24 * 3600)
     return out
 

@@ -1,7 +1,7 @@
 # Tushare Enhancement Tracker
 
 Last updated: 2026-06-16
-Current focus: TE-03 Historical fundamentals API
+Current focus: TE-04 Backtest consumes historical fundamentals
 
 This file is the handoff point for multi-session development. New sessions should read `AGENTS.md` and this tracker first, then continue from the first item whose status is not `done`.
 
@@ -19,7 +19,7 @@ Status legend:
 | TE-00 | Tushare capability audit | done | Local smoke test confirms available APIs, fields, sample rows, latency, and failures for the configured token. | `pyserver/scripts/*`, `pyserver/README.md` | `cd pyserver && uv run python scripts/tushare_smoke.py` |
 | TE-01 | Structured SQLite market data layer | done | Local tables exist for daily prices, adjustment factors, basic valuation data, financial indicators, and trade calendar; sync helpers write idempotently. | `pyserver/main.py` or `pyserver/store.py` | `python -m py_compile pyserver/main.py` plus sync smoke test |
 | TE-02 | Tushare-backed K-line and valuation reads | done | `/klines` and `/fundamental` can read from structured local Tushare data before falling back to existing TDX/AkShare paths. | `pyserver/main.py`, `pyserver/store.py`, `pyserver/scripts/te02_route_smoke.py` | API smoke tests against 2-3 symbols |
-| TE-03 | Historical fundamentals API | todo | `/fundamentals/history` returns point-in-time snapshots with `effective_date` and never exposes report-period data before disclosure. | `pyserver/main.py`, `web/lib/pyserver.ts` | Unit tests or API smoke test with known historical dates |
+| TE-03 | Historical fundamentals API | done | `/fundamentals/history` returns point-in-time snapshots with `effective_date` and never exposes report-period data before disclosure. | `pyserver/main.py`, `web/lib/pyserver.ts` | Unit tests or API smoke test with known historical dates |
 | TE-04 | Backtest consumes historical fundamentals | todo | `/api/backtest` passes historical fundamentals into `SymbolSeries`; regression test proves future reports do not affect earlier rebalances. | `web/app/api/backtest/route.ts`, `web/lib/backtest.ts`, `web/test/backtest.test.ts` | `cd web && npm test` |
 | TE-05 | Rule scorer fundamental enhancement | todo | Rule-based scorer uses PEG, ROE/profitability, revenue growth, profit growth, and optional cash-flow quality when fields are present. | `web/lib/dashboardBacktest.ts`, `web/lib/deepseek.ts`, `web/test/dashboard.test.ts` | `cd web && npm test` |
 | TE-06 | Real A-share trading constraints | todo | Backtest uses real limit-up/limit-down and suspension data where available instead of only board-level heuristics. | `pyserver/main.py`, `web/lib/backtest.ts`, `web/test/backtest.test.ts` | `cd web && npm test` |
@@ -106,7 +106,7 @@ Implemented:
 
 ## TE-03 Historical Fundamentals API
 
-Status: todo
+Status: done
 
 Goal:
 Provide point-in-time fundamental snapshots to the web app.
@@ -143,6 +143,14 @@ Acceptance:
 - If only report-period dates exist, use a conservative lag and document it.
 - Empty data returns `[]`, not a 500.
 - The route does not reuse `/fundamental`, because `/fundamental` is today's snapshot.
+
+Implemented:
+
+- Added `GET /fundamentals/history`, backed only by local structured Tushare tables.
+- Added point-in-time report snapshots from `fina_indicator.ann_date`; if a future source lacks `ann_date`, the store helper falls back to conservative period-end disclosure lags.
+- Valuation fields use the latest `daily_basic` row whose `trade_date <= effective_date`, so later valuation rows are not pulled into earlier snapshots.
+- Added a typed web client helper `fetchHistoricalFundamentals`.
+- Added `scripts/te03_history_smoke.py` to verify known synced symbols return snapshots, that the first report does not appear before its disclosure date, and that empty early ranges return `[]`.
 
 ## TE-04 Backtest Consumes Historical Fundamentals
 
@@ -397,3 +405,45 @@ Blocked:
 Next:
 
 - Start with TE-03.
+
+## Session Note - 2026-06-16 TE-03
+
+Completed:
+
+- Implemented TE-03 historical fundamentals API.
+- Added local point-in-time snapshots using `fina_indicator.ann_date` as `effective_date`.
+- Added latest-known valuation lookup from `daily_basic` with `trade_date <= effective_date`.
+- Added typed web client support and a route smoke script.
+- Updated current focus to TE-04.
+
+Changed files:
+
+- `pyserver/store.py`
+- `pyserver/main.py`
+- `pyserver/scripts/te03_history_smoke.py`
+- `web/lib/pyserver.ts`
+- `web/test/pyserver.test.ts`
+- `pyserver/README.md`
+- `docs/tushare-enhancement-tracker.md`
+
+Verification:
+
+- `cd pyserver && uv run python -m py_compile main.py store.py scripts\te03_history_smoke.py`
+- `cd pyserver && uv run python scripts\te03_history_smoke.py --symbols 300476,601138,688256 --start 20240101 --end 20260616`
+- `cd web && .\node_modules\.bin\tsc --noEmit`
+- `cd web && node --test --import tsx test\pyserver.test.ts`
+- `cd web && npm run test` was attempted after `npm install --ignore-scripts`; 14 tests passed, including the new pyserver client test, but the full suite failed because `better-sqlite3` native bindings were unavailable under local Node v24.15.0 without Visual Studio C++ build tools.
+
+Audit notes:
+
+- Smoke result: `300476`, `601138`, and `688256` each returned 9 historical snapshots for `20240101..20260616`.
+- The route intentionally does not call live Tushare/AkShare fallbacks; unsynced local history returns `[]`.
+- `npm install` without `--ignore-scripts` failed because `better-sqlite3` had no Node v24 prebuilt binary and node-gyp could not find a Visual Studio C++ toolchain.
+
+Blocked:
+
+- Full web test suite in this environment is blocked by the missing `better-sqlite3` native binding.
+
+Next:
+
+- Start with TE-04.

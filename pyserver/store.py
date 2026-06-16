@@ -469,6 +469,98 @@ def read_latest_fundamental(
     return out or None
 
 
+def read_historical_fundamentals(
+    conn: sqlite3.Connection,
+    *,
+    ts_code: str,
+    start_date: str,
+    end_date: str,
+) -> list[dict[str, float | str | None]]:
+    """Return report snapshots only once their announcement date is known.
+
+    Tushare financial tables provide `ann_date`; that is the point-in-time
+    effective date. If a future source ever lacks it, fall back to conservative
+    statutory-style lags from the report period.
+    """
+    rows = conn.execute(
+        """
+        SELECT
+          ann_date,
+          end_date,
+          roe,
+          grossprofit_margin,
+          netprofit_yoy,
+          q_netprofit_yoy,
+          q_profit_yoy,
+          or_yoy,
+          q_sales_yoy,
+          ocf_to_profit
+        FROM fina_indicator
+        WHERE ts_code = ?
+        ORDER BY ann_date, end_date
+        """,
+        (ts_code,),
+    ).fetchall()
+    if not rows:
+        return []
+
+    out: list[dict[str, float | str | None]] = []
+    for row in rows:
+        (
+            ann_date,
+            report_end_date,
+            roe,
+            grossprofit_margin,
+            netprofit_yoy,
+            q_netprofit_yoy,
+            q_profit_yoy,
+            or_yoy,
+            q_sales_yoy,
+            ocf_to_profit,
+        ) = row
+        report_date = _compact_date_or_none(report_end_date)
+        effective_date = _effective_disclosure_date(ann_date, report_date)
+        if effective_date is None or report_date is None:
+            continue
+        if effective_date < start_date or effective_date > end_date:
+            continue
+
+        basic = conn.execute(
+            """
+            SELECT pe_ttm, pb, total_mv
+            FROM daily_basic
+            WHERE ts_code = ? AND trade_date <= ?
+            ORDER BY trade_date DESC
+            LIMIT 1
+            """,
+            (ts_code, effective_date),
+        ).fetchone()
+
+        snapshot: dict[str, float | str | None] = {
+            "effective_date": _format_ymd(effective_date),
+            "report_date": _format_ymd(report_date),
+        }
+        if basic is not None:
+            pe_ttm, pb, total_mv = basic
+            _set_optional_number(snapshot, "pe_ttm", pe_ttm)
+            _set_optional_number(snapshot, "pb", pb)
+            if total_mv is not None:
+                # Tushare daily_basic total_mv is in 10k CNY; API returns 100M CNY.
+                snapshot["market_cap"] = float(total_mv) / 1e4
+
+        revenue_yoy = _first_number(or_yoy, q_sales_yoy)
+        profit_yoy = _first_number(netprofit_yoy, q_netprofit_yoy, q_profit_yoy)
+        _set_optional_number(snapshot, "revenue_yoy", revenue_yoy)
+        _set_optional_number(snapshot, "profit_yoy", profit_yoy)
+        _set_optional_number(snapshot, "roe", roe)
+        _set_optional_number(snapshot, "gross_margin", grossprofit_margin)
+        _set_optional_number(snapshot, "ocf_to_profit", ocf_to_profit)
+        out.append(snapshot)
+
+    out.sort(key=lambda item: (str(item["effective_date"]), str(item["report_date"])))
+    return out
+
+
 def _clean_value(value: Any) -> Any:
     if value is None:
         return None
@@ -491,6 +583,11 @@ def _round_price(value: float) -> float:
 
 
 def _set_number(out: dict[str, float], key: str, value: Any) -> None:
+    if value is not None:
+        out[key] = float(value)
+
+
+def _set_optional_number(out: dict[str, float | str | None], key: str, value: Any) -> None:
     if value is not None:
         out[key] = float(value)
 
@@ -525,3 +622,33 @@ def _has_reasonable_coverage(
 
 def _parse_ymd(value: str) -> datetime:
     return datetime.strptime(value, "%Y%m%d")
+
+
+def _compact_date_or_none(value: Any) -> str | None:
+    if value is None:
+        return None
+    compact = str(value).replace("-", "").strip()
+    if not compact or compact.lower() == "nan":
+        return None
+    try:
+        _parse_ymd(compact)
+    except ValueError:
+        return None
+    return compact
+
+
+def _effective_disclosure_date(ann_date: Any, report_date: str | None) -> str | None:
+    announced = _compact_date_or_none(ann_date)
+    if announced is not None:
+        return announced
+    if report_date is None:
+        return None
+    report = _parse_ymd(report_date)
+    month_day = report_date[4:]
+    if month_day == "1231":
+        lag_days = 120
+    elif month_day == "0630":
+        lag_days = 62
+    else:
+        lag_days = 30
+    return (report + timedelta(days=lag_days)).strftime("%Y%m%d")

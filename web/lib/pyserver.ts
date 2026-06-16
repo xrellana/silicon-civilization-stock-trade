@@ -24,6 +24,20 @@ export interface Fundamental {
   profit_yoy?: number | null;
 }
 
+export interface HistoricalFundamental {
+  symbol: string;
+  effective_date: string;
+  report_date: string;
+  pe_ttm?: number | null;
+  pb?: number | null;
+  market_cap?: number | null;
+  revenue_yoy?: number | null;
+  profit_yoy?: number | null;
+  roe?: number | null;
+  gross_margin?: number | null;
+  ocf_to_profit?: number | null;
+}
+
 const inflight = new Map<string, Promise<unknown>>();
 
 async function get<T>(path: string, params: Record<string, string>): Promise<T> {
@@ -59,6 +73,12 @@ export function fetchKlines(symbol: string, start = "20230101", end?: string) {
 
 export function fetchFundamental(symbol: string) {
   return get<Fundamental>("/fundamental", { symbol });
+}
+
+export function fetchHistoricalFundamentals(symbol: string, start = "20230101", end?: string) {
+  const params: Record<string, string> = { symbol, start };
+  if (end) params.end = end;
+  return get<HistoricalFundamental[]>("/fundamentals/history", params);
 }
 
 export interface Analyst {

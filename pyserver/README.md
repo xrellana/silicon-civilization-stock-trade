@@ -8,6 +8,7 @@
 |---|---|---|
 | `GET /klines` | 直到下一个 15:30 A 股收盘 | A 股优先本地结构化 `stock_daily + adj_factor`；缺覆盖回退 easy-tdx / `ts.pro_bar(adj='qfq')`；港股 `ak.stock_hk_hist` |
 | `GET /fundamental` | 30 秒到 24 小时 | A 股优先本地结构化 `daily_basic + fina_indicator`；缺字段回退 AkShare 东方财富快照 / `pro.daily_basic` / `pro.fina_indicator` |
+| `GET /fundamentals/history` | 24 小时 | 本地结构化 Tushare point-in-time 快照：`fina_indicator.ann_date` 作为 `effective_date`，估值取 `trade_date <= effective_date` 的最近 `daily_basic`；未同步数据返回 `[]` |
 | `GET /analyst` | 24 小时 | AkShare 研报/盈利预测优先，缺字段回退 `pro.report_rc` |
 | `GET /analysts` | 24 小时 | 批量包装 `GET /analyst`，避免前端逐行请求 |
 | `GET /spot` | 30 秒 | A 股优先 AkShare 东方财富全市场快照；港股 `ak.stock_hk_hist`；缺失回退 Tushare daily |
@@ -77,6 +78,16 @@ uv run python scripts/te02_route_smoke.py --symbols 300476,601138,688256 --start
 该脚本会临时禁用 TDX、AkShare 和实时 Tushare 兜底函数；如果脚本通过，就说明
 K 线来自 `stock_daily + adj_factor`，估值和增长字段来自 `daily_basic + fina_indicator`。
 
+## TE-03 历史基本面 smoke
+
+确认 `/fundamentals/history` 能从本地结构化 Tushare 表返回 point-in-time 快照，并且不会在 `ann_date` 前暴露报告期数据：
+
+```bash
+uv run python scripts/te03_history_smoke.py --symbols 300476,601138,688256 --start 20240101 --end 20260616
+```
+
+该路由使用本地 `fina_indicator.ann_date` 作为 `effective_date`。如果未来数据源没有 `ann_date`，store helper 会按报告期使用保守披露滞后。空区间或未同步历史返回 `[]`。
+
 ## 为什么用 sidecar？
 
 Tushare 仅有 Python SDK，AkShare 也主要在 Python 生态使用。把它们放进一个独立的 FastAPI 进程，可以让 Next.js 端保持纯 TypeScript，同时通过稳定、强类型、自带缓存的 HTTP 接口消费它。sidecar 还集中处理：
@@ -98,6 +109,9 @@ curl 'http://localhost:8001/klines?symbol=688256&start=20240101'
 
 # 基本面（PE/PB/市值，24h 缓存）
 curl 'http://localhost:8001/fundamental?symbol=300476'
+
+# 历史 point-in-time 基本面（本地 Tushare 表）
+curl 'http://localhost:8001/fundamentals/history?symbol=300476&start=20240101&end=20260616'
 
 # 卖方一致预期（24h 缓存）
 curl 'http://localhost:8001/analyst?symbol=300476'
