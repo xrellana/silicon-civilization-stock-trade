@@ -32,13 +32,36 @@ flowchart LR
   web --> rule
 ```
 
+## 数据源优先级：主策略数据优先 Tushare
+
+这个系统不是所有字段都用同一个优先级。更准确的说法是：
+
+- 主策略和回测数据优先使用本地结构化 Tushare 数据。
+- 首页的现价和分析师目标价/评级接口，当前仍有 AkShare-first 的历史实现。
+- 港股数据不进入本地结构化 Tushare 表，当前主要走 AkShare。
+
+按端点拆开看：
+
+| 数据 | 主要用途 | 当前优先级 |
+|---|---|---|
+| A 股历史 K 线 | 实时信号、回测、Dashboard | 本地 Tushare `stock_daily + adj_factor + stk_limit` 优先；覆盖不足再回退 easy-tdx / Tushare `pro_bar` |
+| 当前估值和财务 | 实时信号、回测输入 | 本地 Tushare `daily_basic + fina_indicator` 优先；缺字段再补 AkShare / Tushare 实时查询 |
+| 历史基本面 | 回测、Dashboard | 只读本地 Tushare `fina_indicator + daily_basic`，按公告日 point-in-time 生效 |
+| 资金流和研报策略因子 | 实时信号、回测、Dashboard | 本地 Tushare `moneyflow + report_rc` |
+| 首页现价 | 股票池表格展示 | 当前 A 股优先 AkShare 东方财富快照，失败后回退 Tushare 日线 |
+| 首页目标价和买入评级 | 股票池表格展示 | 当前 AkShare 东方财富研报优先，缺字段时回退 Tushare `report_rc` |
+
+所以，如果你问“策略和回测是不是优先 Tushare”，答案是：是的，尤其是 K 线、基本面、资金流、历史研报因子和 Dashboard。
+
+如果你问“首页表格里的目标价/买入评级是不是也优先 Tushare”，当前代码答案是：还不是。这里保留了早期 AkShare 东方财富研报优先的逻辑；Tushare `report_rc` 是补充和回退来源。你有较高 Tushare 积分权限的话，后续可以把 `/analyst` 也改成 Tushare-first，这样数据口径会更统一。
+
 ## 先区分两个“买入”
 
 系统里有两个容易混淆的“买入”：
 
 | 名称 | 页面 | 含义 | 来源 |
 |---|---|---|---|
-| 买入评级 | 首页股票池表格 | 卖方分析师报告里有多少篇给了偏多评级 | AkShare 东方财富研报，失败后回退 Tushare `report_rc` |
+| 买入评级 | 首页股票池表格 | 卖方分析师报告里有多少篇给了偏多评级 | 当前首页接口 AkShare 东方财富研报优先，缺字段回退 Tushare `report_rc` |
 | `buy` 信号 | 实时信号页、回测结果 | 系统策略当前认为可以买入 | DeepSeek 或规则打分器 |
 
 所以，首页里的“买入评级 8/10”不等于系统现在建议买。它只表示最近可读到的卖方报告里，有 8 篇属于“买入、推荐、强烈推荐、增持”这一类偏多评级。
@@ -66,7 +89,7 @@ flowchart LR
 
 ### 现价
 
-现价优先来自 AkShare 东方财富全市场快照。A 股现价通常缓存 30 秒，避免每刷新一次页面都打上游接口。
+首页表格现价当前优先来自 AkShare 东方财富全市场快照。A 股现价通常缓存 30 秒，避免每刷新一次页面都打上游接口。
 
 如果现价接口失败，部分路径会回退到 Tushare 最近日线或 K 线收盘价。注意：这不是交易所逐笔实时数据，更适合研究页面展示，不适合毫秒级交易。
 
@@ -95,7 +118,7 @@ flowchart LR
 目标价逻辑大致是：
 
 1. 先拿当前价格和 PE(TTM)。
-2. 读取 AkShare 东方财富研报和盈利预测，尽量得到下一年度一致预期 EPS。
+2. 当前首页接口会先读取 AkShare 东方财富研报和盈利预测，尽量得到下一年度一致预期 EPS。
 3. 如果 AkShare 数据不完整，再回退 Tushare `report_rc`。
 4. 如果 Tushare 里有明确的目标价字段，就取有效目标价的中位数。
 5. 如果没有明确目标价，就用：
@@ -503,4 +526,3 @@ Dashboard 生成脚本默认设置：
 | Dashboard 规则打分 | `web/lib/dashboardBacktest.ts` |
 | Dashboard 数据生成 | `web/scripts/build-dashboard.ts`、`web/lib/dashboardData.ts` |
 | 本地 Tushare 结构化表 | `pyserver/store.py` |
-
