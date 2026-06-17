@@ -44,6 +44,16 @@ export interface FundamentalSnapshot {
   gross_margin?: number | null;
   net_margin?: number | null;
   ocf_to_profit?: number | null;
+  moneyflow_main_pct_5d?: number | null;
+  moneyflow_main_pct_20d?: number | null;
+  moneyflow_large_net_vol_5d?: number | null;
+  moneyflow_retail_net_vol_5d?: number | null;
+  research_report_count?: number | null;
+  research_buy_ratio?: number | null;
+  research_eps_median?: number | null;
+  research_target_median?: number | null;
+  research_revision_pct?: number | null;
+  research_upside_pct?: number | null;
   /** The date this fundamental snapshot becomes known (e.g. announcement date). */
   effective_date?: string;
 }
@@ -110,9 +120,16 @@ function latestFundamentalAsOf(
   );
   if (available.length === 0) return undefined;
   available.sort((a, b) => (a.effective_date! < b.effective_date! ? -1 : 1));
-  const latest = available[available.length - 1];
-  const { effective_date: _, ...rest } = latest;
-  return rest;
+  const merged: Omit<FundamentalSnapshot, "effective_date"> = {};
+  for (const snapshot of available) {
+    const { effective_date: _, ...rest } = snapshot;
+    for (const [key, value] of Object.entries(rest)) {
+      if (typeof value === "number" && Number.isFinite(value)) {
+        (merged as Record<string, number>)[key] = value;
+      }
+    }
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
 // A-share daily price-limit (涨跌停) thresholds by board, as a fraction of the

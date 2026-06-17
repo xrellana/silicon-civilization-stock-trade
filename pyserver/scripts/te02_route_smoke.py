@@ -52,7 +52,7 @@ def clear_route_cache(symbols: list[str], start: str, end: str) -> None:
                 "DELETE FROM cache WHERE key = ?",
                 (f"kline:v3:{symbol}:{start}:{end}:qfq",),
             )
-            conn.execute("DELETE FROM cache WHERE key = ?", (f"fund:v4:{symbol}",))
+            conn.execute("DELETE FROM cache WHERE key = ?", (f"fund:v5:{symbol}",))
 
 
 def seed_name_cache(symbols: list[str]) -> None:

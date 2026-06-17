@@ -105,6 +105,62 @@ test("ruleBasedScorer uses quality growth and cash-flow fundamentals", async () 
   assert.ok(signals[0].rationale.length < 80, "rationale should stay short");
 });
 
+test("ruleBasedScorer uses money-flow and research revision factors", async () => {
+  const scorer = ruleBasedScorer();
+  const closes = Array.from({ length: 30 }, (_, i) => 100 + i * 0.1);
+  const baseFundamental = {
+    pe_ttm: 30,
+    pb: 3,
+    market_cap: 300,
+    revenue_yoy: 20,
+    profit_yoy: 25,
+    roe: 16,
+    gross_margin: 35,
+    net_margin: 12,
+    ocf_to_profit: 0.9,
+  };
+  const signals = await scorer([
+    {
+      symbol: "FLOW",
+      name: "Flow",
+      theme: "T",
+      closes,
+      fundamental: {
+        ...baseFundamental,
+        moneyflow_main_pct_5d: 2.4,
+        moneyflow_main_pct_20d: 5.5,
+        moneyflow_large_net_vol_5d: 1000,
+        moneyflow_retail_net_vol_5d: -200,
+        research_buy_ratio: 0.8,
+        research_revision_pct: 18,
+        research_upside_pct: 30,
+        research_report_count: 8,
+      },
+    },
+    {
+      symbol: "NOFLOW",
+      name: "No Flow",
+      theme: "T",
+      closes,
+      fundamental: {
+        ...baseFundamental,
+        moneyflow_main_pct_5d: -1.2,
+        moneyflow_main_pct_20d: -3,
+        moneyflow_large_net_vol_5d: -500,
+        moneyflow_retail_net_vol_5d: 700,
+        research_buy_ratio: 0.2,
+        research_revision_pct: -10,
+        research_upside_pct: -5,
+        research_report_count: 2,
+      },
+    },
+  ], { asOf: "2025-02-01", mode: "backtest" });
+  assert.equal(signals[0].symbol, "FLOW");
+  assert.ok(signals[0].confidence > signals[1].confidence);
+  assert.match(signals[0].rationale, /MF2\.40%/);
+  assert.match(signals[0].rationale, /EPSRev18\.0%/);
+});
+
 test("ruleBasedScorer degrades gracefully when fundamentals are missing", async () => {
   const scorer = ruleBasedScorer();
   const snapshots = [

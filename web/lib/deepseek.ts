@@ -102,6 +102,16 @@ export interface SymbolSnapshot {
     gross_margin?: number | null;
     net_margin?: number | null;
     ocf_to_profit?: number | null;
+    moneyflow_main_pct_5d?: number | null;
+    moneyflow_main_pct_20d?: number | null;
+    moneyflow_large_net_vol_5d?: number | null;
+    moneyflow_retail_net_vol_5d?: number | null;
+    research_report_count?: number | null;
+    research_buy_ratio?: number | null;
+    research_eps_median?: number | null;
+    research_target_median?: number | null;
+    research_revision_pct?: number | null;
+    research_upside_pct?: number | null;
   };
 }
 
@@ -148,7 +158,7 @@ export async function scoreSymbols(
   if (snapshots.length === 0) return [];
   const userPayload = {
     as_of: opts.asOf ?? new Date().toISOString().slice(0, 10),
-    scoring_rule: "40/30/30 三维平衡：基本面40%(PEG/PE/PB/市值合理性、ROE/利润率/现金流质量、营收与利润增速)、主题景气30%、价格动量30%。缺失字段忽略，不要编造。",
+    scoring_rule: "40/30/30: fundamentals 40% (PEG/PE/PB/market cap/ROE/margins/cash-flow/growth), theme prosperity 30% (theme momentum plus optional Tushare moneyflow/report_rc revision signals), price momentum 30%. Ignore missing fields; do not invent data.",
     symbols: snapshots.map((s) => ({
       symbol: s.symbol,
       name: s.name ?? undefined,
@@ -166,6 +176,16 @@ export async function scoreSymbols(
       gross_margin_pct: s.fundamental?.gross_margin ?? null,
       net_margin_pct: s.fundamental?.net_margin ?? null,
       ocf_to_profit: s.fundamental?.ocf_to_profit ?? null,
+      moneyflow_main_pct_5d: s.fundamental?.moneyflow_main_pct_5d ?? null,
+      moneyflow_main_pct_20d: s.fundamental?.moneyflow_main_pct_20d ?? null,
+      moneyflow_large_net_vol_5d: s.fundamental?.moneyflow_large_net_vol_5d ?? null,
+      moneyflow_retail_net_vol_5d: s.fundamental?.moneyflow_retail_net_vol_5d ?? null,
+      research_report_count: s.fundamental?.research_report_count ?? null,
+      research_buy_ratio: s.fundamental?.research_buy_ratio ?? null,
+      research_eps_median: s.fundamental?.research_eps_median ?? null,
+      research_target_median: s.fundamental?.research_target_median ?? null,
+      research_revision_pct: s.fundamental?.research_revision_pct ?? null,
+      research_upside_pct: s.fundamental?.research_upside_pct ?? null,
       peg: calcPeg(s.fundamental?.pe_ttm, s.fundamental?.profit_yoy),
     })),
   };

@@ -213,6 +213,16 @@ async function main() {
               gross_margin: fund.gross_margin,
               net_margin: fund.net_margin,
               ocf_to_profit: fund.ocf_to_profit,
+              moneyflow_main_pct_5d: fund.moneyflow_main_pct_5d,
+              moneyflow_main_pct_20d: fund.moneyflow_main_pct_20d,
+              moneyflow_large_net_vol_5d: fund.moneyflow_large_net_vol_5d,
+              moneyflow_retail_net_vol_5d: fund.moneyflow_retail_net_vol_5d,
+              research_report_count: fund.research_report_count,
+              research_buy_ratio: fund.research_buy_ratio,
+              research_eps_median: fund.research_eps_median,
+              research_target_median: fund.research_target_median,
+              research_revision_pct: fund.research_revision_pct,
+              research_upside_pct: fund.research_upside_pct,
             }
           : undefined,
       };
@@ -233,6 +243,11 @@ async function main() {
         gross_margin: s.fundamental?.gross_margin ?? null,
         net_margin: s.fundamental?.net_margin ?? null,
         ocf_to_profit: s.fundamental?.ocf_to_profit ?? null,
+        moneyflow_main_pct_5d: s.fundamental?.moneyflow_main_pct_5d ?? null,
+        moneyflow_main_pct_20d: s.fundamental?.moneyflow_main_pct_20d ?? null,
+        research_buy_ratio: s.fundamental?.research_buy_ratio ?? null,
+        research_revision_pct: s.fundamental?.research_revision_pct ?? null,
+        research_upside_pct: s.fundamental?.research_upside_pct ?? null,
       })),
       signals,
     });

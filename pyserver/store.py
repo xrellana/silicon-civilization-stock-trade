@@ -50,6 +50,18 @@ CREATE TABLE IF NOT EXISTS stk_limit (
   PRIMARY KEY (ts_code, trade_date)
 );
 
+CREATE TABLE IF NOT EXISTS moneyflow (
+  ts_code TEXT NOT NULL,
+  trade_date TEXT NOT NULL,
+  buy_sm_vol REAL,
+  sell_sm_vol REAL,
+  buy_lg_vol REAL,
+  sell_lg_vol REAL,
+  net_mf_vol REAL,
+  net_mf_amount REAL,
+  PRIMARY KEY (ts_code, trade_date)
+);
+
 CREATE TABLE IF NOT EXISTS daily_basic (
   ts_code TEXT NOT NULL,
   trade_date TEXT NOT NULL,
@@ -111,6 +123,19 @@ CREATE TABLE IF NOT EXISTS balancesheet (
   PRIMARY KEY (ts_code, ann_date, end_date)
 );
 
+CREATE TABLE IF NOT EXISTS report_rc (
+  ts_code TEXT NOT NULL,
+  name TEXT,
+  report_date TEXT NOT NULL,
+  org_name TEXT,
+  rating TEXT,
+  eps REAL,
+  pe REAL,
+  min_price REAL,
+  max_price REAL,
+  PRIMARY KEY (ts_code, report_date, org_name)
+);
+
 CREATE TABLE IF NOT EXISTS trade_cal (
   exchange TEXT NOT NULL,
   cal_date TEXT NOT NULL,
@@ -123,6 +148,8 @@ CREATE INDEX IF NOT EXISTS idx_stock_daily_trade_date
   ON stock_daily (trade_date);
 CREATE INDEX IF NOT EXISTS idx_stk_limit_trade_date
   ON stk_limit (trade_date);
+CREATE INDEX IF NOT EXISTS idx_moneyflow_trade_date
+  ON moneyflow (ts_code, trade_date);
 CREATE INDEX IF NOT EXISTS idx_daily_basic_trade_date
   ON daily_basic (trade_date);
 CREATE INDEX IF NOT EXISTS idx_fina_indicator_effective
@@ -133,6 +160,8 @@ CREATE INDEX IF NOT EXISTS idx_cashflow_effective
   ON cashflow (ts_code, ann_date, end_date);
 CREATE INDEX IF NOT EXISTS idx_balancesheet_effective
   ON balancesheet (ts_code, ann_date, end_date);
+CREATE INDEX IF NOT EXISTS idx_report_rc_report_date
+  ON report_rc (ts_code, report_date);
 """
 
 
@@ -152,6 +181,16 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
     ),
     "adj_factor": ("ts_code", "trade_date", "adj_factor"),
     "stk_limit": ("ts_code", "trade_date", "up_limit", "down_limit"),
+    "moneyflow": (
+        "ts_code",
+        "trade_date",
+        "buy_sm_vol",
+        "sell_sm_vol",
+        "buy_lg_vol",
+        "sell_lg_vol",
+        "net_mf_vol",
+        "net_mf_amount",
+    ),
     "daily_basic": (
         "ts_code",
         "trade_date",
@@ -203,6 +242,17 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "total_liab",
         "total_hldr_eqy_exc_min_int",
     ),
+    "report_rc": (
+        "ts_code",
+        "name",
+        "report_date",
+        "org_name",
+        "rating",
+        "eps",
+        "pe",
+        "min_price",
+        "max_price",
+    ),
     "trade_cal": ("exchange", "cal_date", "is_open", "pretrade_date"),
 }
 
@@ -211,11 +261,13 @@ PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     "stock_daily": ("ts_code", "trade_date"),
     "adj_factor": ("ts_code", "trade_date"),
     "stk_limit": ("ts_code", "trade_date"),
+    "moneyflow": ("ts_code", "trade_date"),
     "daily_basic": ("ts_code", "trade_date"),
     "fina_indicator": ("ts_code", "ann_date", "end_date"),
     "income": ("ts_code", "ann_date", "end_date"),
     "cashflow": ("ts_code", "ann_date", "end_date"),
     "balancesheet": ("ts_code", "ann_date", "end_date"),
+    "report_rc": ("ts_code", "report_date", "org_name"),
     "trade_cal": ("exchange", "cal_date"),
 }
 
@@ -224,11 +276,13 @@ ENDPOINTS: dict[str, tuple[str, str]] = {
     "daily": ("stock_daily", ",".join(TABLE_COLUMNS["stock_daily"])),
     "adj_factor": ("adj_factor", ",".join(TABLE_COLUMNS["adj_factor"])),
     "stk_limit": ("stk_limit", ",".join(TABLE_COLUMNS["stk_limit"])),
+    "moneyflow": ("moneyflow", ",".join(TABLE_COLUMNS["moneyflow"])),
     "daily_basic": ("daily_basic", ",".join(TABLE_COLUMNS["daily_basic"])),
     "fina_indicator": ("fina_indicator", ",".join(TABLE_COLUMNS["fina_indicator"])),
     "income": ("income", ",".join(TABLE_COLUMNS["income"])),
     "cashflow": ("cashflow", ",".join(TABLE_COLUMNS["cashflow"])),
     "balancesheet": ("balancesheet", ",".join(TABLE_COLUMNS["balancesheet"])),
+    "report_rc": ("report_rc", ",".join(TABLE_COLUMNS["report_rc"])),
 }
 
 
@@ -341,7 +395,10 @@ def upsert_dataframe(
     placeholders = ",".join("?" for _ in columns)
     column_sql = ",".join(columns)
     sql = f"INSERT OR REPLACE INTO {table} ({column_sql}) VALUES ({placeholders})"
-    work = df.loc[:, columns].drop_duplicates(
+    work = df.loc[:, columns].copy()
+    if table == "report_rc":
+        work["org_name"] = work["org_name"].fillna("")
+    work = work.drop_duplicates(
         subset=list(PRIMARY_KEYS[table]),
         keep="last",
     )
@@ -609,6 +666,301 @@ def read_historical_fundamentals(
 
     out.sort(key=lambda item: (str(item["effective_date"]), str(item["report_date"])))
     return out
+
+
+def read_latest_signal_factors(
+    conn: sqlite3.Connection,
+    *,
+    ts_code: str,
+) -> dict[str, float | int] | None:
+    dates = [
+        row[0]
+        for row in (
+            conn.execute(
+                "SELECT MAX(trade_date) FROM moneyflow WHERE ts_code = ?",
+                (ts_code,),
+            ).fetchone(),
+            conn.execute(
+                "SELECT MAX(report_date) FROM report_rc WHERE ts_code = ?",
+                (ts_code,),
+            ).fetchone(),
+        )
+        if row is not None and row[0] is not None
+    ]
+    if not dates:
+        return None
+    out = _read_signal_factors_as_of(conn, ts_code=ts_code, as_of=max(str(d) for d in dates))
+    out.pop("effective_date", None)
+    return out or None
+
+
+def read_historical_signal_factors(
+    conn: sqlite3.Connection,
+    *,
+    ts_code: str,
+    start_date: str,
+    end_date: str,
+) -> list[dict[str, float | int | str]]:
+    rows = conn.execute(
+        """
+        SELECT trade_date AS effective_date
+        FROM moneyflow
+        WHERE ts_code = ? AND trade_date >= ? AND trade_date <= ?
+        UNION
+        SELECT report_date AS effective_date
+        FROM report_rc
+        WHERE ts_code = ? AND report_date >= ? AND report_date <= ?
+        ORDER BY effective_date
+        """,
+        (ts_code, start_date, end_date, ts_code, start_date, end_date),
+    ).fetchall()
+    out: list[dict[str, float | int | str]] = []
+    for (effective_date,) in rows:
+        factors = _read_signal_factors_as_of(
+            conn,
+            ts_code=ts_code,
+            as_of=str(effective_date),
+        )
+        if factors:
+            out.append(factors)
+    return out
+
+
+def _read_signal_factors_as_of(
+    conn: sqlite3.Connection,
+    *,
+    ts_code: str,
+    as_of: str,
+) -> dict[str, float | int | str]:
+    effective_date = _compact_date_or_none(as_of)
+    if effective_date is None:
+        return {}
+
+    out: dict[str, float | int | str] = {"effective_date": _format_ymd(effective_date)}
+    _attach_moneyflow_window(out, conn, ts_code=ts_code, as_of=effective_date, days=5)
+    _attach_moneyflow_window(out, conn, ts_code=ts_code, as_of=effective_date, days=20)
+    _attach_research_window(out, conn, ts_code=ts_code, as_of=effective_date)
+    return out if len(out) > 1 else {}
+
+
+def _attach_moneyflow_window(
+    out: dict[str, float | int | str],
+    conn: sqlite3.Connection,
+    *,
+    ts_code: str,
+    as_of: str,
+    days: int,
+) -> None:
+    rows = conn.execute(
+        """
+        SELECT buy_sm_vol, sell_sm_vol, buy_lg_vol, sell_lg_vol, net_mf_amount
+        FROM moneyflow
+        WHERE ts_code = ? AND trade_date <= ?
+        ORDER BY trade_date DESC
+        LIMIT ?
+        """,
+        (ts_code, as_of, days),
+    ).fetchall()
+    if not rows:
+        return
+
+    net_amount = _sum_numbers(row[4] for row in rows)
+    circ_mv_row = conn.execute(
+        """
+        SELECT circ_mv
+        FROM daily_basic
+        WHERE ts_code = ? AND trade_date <= ?
+        ORDER BY trade_date DESC
+        LIMIT 1
+        """,
+        (ts_code, as_of),
+    ).fetchone()
+    circ_mv = _number_or_none(circ_mv_row[0]) if circ_mv_row is not None else None
+    if net_amount is not None and circ_mv is not None and circ_mv > 0:
+        # Tushare moneyflow net_mf_amount and daily_basic circ_mv are both in
+        # 10k CNY, so this is net main-force flow as percent of free-float MV.
+        out[f"moneyflow_main_pct_{days}d"] = round(net_amount / circ_mv * 100, 4)
+
+    if days == 5:
+        large_net = _sum_diffs((row[2], row[3]) for row in rows)
+        retail_net = _sum_diffs((row[0], row[1]) for row in rows)
+        if large_net is not None:
+            out["moneyflow_large_net_vol_5d"] = round(large_net, 4)
+        if retail_net is not None:
+            out["moneyflow_retail_net_vol_5d"] = round(retail_net, 4)
+
+
+def _attach_research_window(
+    out: dict[str, float | int | str],
+    conn: sqlite3.Connection,
+    *,
+    ts_code: str,
+    as_of: str,
+) -> None:
+    since_180 = _shift_ymd(as_of, -180)
+    rows = conn.execute(
+        """
+        SELECT report_date, rating, eps, min_price, max_price
+        FROM report_rc
+        WHERE ts_code = ? AND report_date <= ? AND report_date >= ?
+        ORDER BY report_date
+        """,
+        (ts_code, as_of, since_180),
+    ).fetchall()
+    if not rows:
+        return
+
+    out["research_report_count"] = len(rows)
+    buy_count = sum(1 for row in rows if _is_bullish_rating(row[1]))
+    out["research_buy_ratio"] = round(buy_count / len(rows), 4)
+
+    eps_values = [value for value in (_number_or_none(row[2]) for row in rows) if value is not None]
+    eps_median = _median(eps_values)
+    if eps_median is not None:
+        out["research_eps_median"] = round(eps_median, 4)
+
+    targets = [
+        target
+        for target in (
+            _target_from_range(_number_or_none(row[3]), _number_or_none(row[4]))
+            for row in rows
+        )
+        if target is not None
+    ]
+    target_median = _median(targets)
+    if target_median is not None:
+        out["research_target_median"] = round(target_median, 4)
+        current = _latest_close_as_of(conn, ts_code=ts_code, as_of=as_of)
+        if current is not None and current > 0:
+            out["research_upside_pct"] = round((target_median / current - 1) * 100, 4)
+
+    recent_since = _shift_ymd(as_of, -60)
+    prior_since = _shift_ymd(as_of, -120)
+    recent_eps = [
+        value
+        for value in (
+            _number_or_none(row[2])
+            for row in rows
+            if str(row[0]) > recent_since
+        )
+        if value is not None
+    ]
+    prior_eps = [
+        value
+        for value in (
+            _number_or_none(row[2])
+            for row in rows
+            if prior_since < str(row[0]) <= recent_since
+        )
+        if value is not None
+    ]
+    recent_median = _median(recent_eps)
+    prior_median = _median(prior_eps)
+    if recent_median is not None and prior_median is not None and prior_median > 0:
+        out["research_revision_pct"] = round((recent_median / prior_median - 1) * 100, 4)
+
+
+def _latest_close_as_of(
+    conn: sqlite3.Connection,
+    *,
+    ts_code: str,
+    as_of: str,
+) -> float | None:
+    row = conn.execute(
+        """
+        SELECT close
+        FROM daily_basic
+        WHERE ts_code = ? AND trade_date <= ?
+        ORDER BY trade_date DESC
+        LIMIT 1
+        """,
+        (ts_code, as_of),
+    ).fetchone()
+    if row is None or row[0] is None:
+        row = conn.execute(
+            """
+            SELECT close
+            FROM stock_daily
+            WHERE ts_code = ? AND trade_date <= ?
+            ORDER BY trade_date DESC
+            LIMIT 1
+            """,
+            (ts_code, as_of),
+        ).fetchone()
+    return _number_or_none(row[0]) if row is not None else None
+
+
+def _is_bullish_rating(value: Any) -> bool:
+    text = str(value or "")
+    return any(
+        token in text
+        for token in (
+            "\u4e70\u5165",  # buy
+            "\u63a8\u8350",  # recommend
+            "\u5f3a\u70c8\u63a8\u8350",  # strong recommend
+            "\u589e\u6301",  # overweight
+        )
+    )
+
+
+def _target_from_range(min_price: float | None, max_price: float | None) -> float | None:
+    if min_price is not None and max_price is not None and min_price > 0 and max_price > 0:
+        return (min_price + max_price) / 2
+    if min_price is not None and min_price > 0:
+        return min_price
+    if max_price is not None and max_price > 0:
+        return max_price
+    return None
+
+
+def _median(values: list[float]) -> float | None:
+    if not values:
+        return None
+    return float(pd.Series(values).median())
+
+
+def _number_or_none(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except TypeError:
+        pass
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if pd.notna(number) else None
+
+
+def _sum_numbers(values: Iterable[Any]) -> float | None:
+    total = 0.0
+    count = 0
+    for value in values:
+        number = _number_or_none(value)
+        if number is None:
+            continue
+        total += number
+        count += 1
+    return total if count else None
+
+
+def _sum_diffs(values: Iterable[tuple[Any, Any]]) -> float | None:
+    total = 0.0
+    count = 0
+    for buy, sell in values:
+        buy_number = _number_or_none(buy)
+        sell_number = _number_or_none(sell)
+        if buy_number is None and sell_number is None:
+            continue
+        total += (buy_number or 0.0) - (sell_number or 0.0)
+        count += 1
+    return total if count else None
+
+
+def _shift_ymd(value: str, days: int) -> str:
+    return (_parse_ymd(value) + timedelta(days=days)).strftime("%Y%m%d")
 
 
 def _clean_value(value: Any) -> Any:

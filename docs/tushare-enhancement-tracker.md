@@ -1,7 +1,7 @@
 # Tushare Enhancement Tracker
 
-Last updated: 2026-06-16
-Current focus: TE-07 Money-flow and research revision factors
+Last updated: 2026-06-17
+Current focus: TE-08 Dashboard data automation
 
 This file is the handoff point for multi-session development. New sessions should read `AGENTS.md` and this tracker first, then continue from the first item whose status is not `done`.
 
@@ -23,7 +23,7 @@ Status legend:
 | TE-04 | Backtest consumes historical fundamentals | done | `/api/backtest` passes historical fundamentals into `SymbolSeries`; regression test proves future reports do not affect earlier rebalances. | `web/app/api/backtest/route.ts`, `web/lib/backtest.ts`, `web/test/backtest.test.ts` | `cd web && npm test` |
 | TE-05 | Rule scorer fundamental enhancement | done | Rule-based scorer uses PEG, ROE/profitability, revenue growth, profit growth, and optional cash-flow quality when fields are present. | `web/lib/dashboardBacktest.ts`, `web/lib/deepseek.ts`, `web/test/dashboard.test.ts` | `cd web && npm test` |
 | TE-06 | Real A-share trading constraints | done | Backtest uses real limit-up/limit-down and suspension data where available instead of only board-level heuristics. | `pyserver/main.py`, `web/lib/backtest.ts`, `web/test/backtest.test.ts` | `cd web && npm test` |
-| TE-07 | Money-flow and research revision factors | todo | Strategy inputs include Tushare money flow and sell-side revision signals without breaking existing signal pages when data is missing. | `pyserver/main.py`, `web/lib/deepseek.ts`, `web/app/signals/page.tsx` | API smoke tests plus `cd web && npm test` |
+| TE-07 | Money-flow and research revision factors | done | Strategy inputs include Tushare money flow and sell-side revision signals without breaking existing signal pages when data is missing. | `pyserver/main.py`, `web/lib/deepseek.ts`, `web/app/signals/page.tsx` | API smoke tests plus `cd web && npm test` |
 | TE-08 | Dashboard data automation | todo | Dashboard build no longer requires agent-only kimi-datasource CSVs; it can build from local Tushare-backed data. | `web/lib/dashboardData.ts`, `web/scripts/build-dashboard.ts`, `AGENTS.md`, `README.md` | `cd web && npx tsx scripts/build-dashboard.ts` |
 | TE-09 | Documentation and operating guide | todo | README files explain data sync, required env vars, cache policy, verification commands, and known limitations. | `README.md`, `pyserver/README.md`, this file | Manual doc review |
 
@@ -234,7 +234,7 @@ Implemented:
 
 ## TE-07 Money-Flow And Research Revision Factors
 
-Status: todo
+Status: done
 
 Goal:
 Make the "theme prosperity" component more data-driven.
@@ -250,6 +250,15 @@ Acceptance:
 - Signal pages still render when these fields are absent.
 - Backtest inputs are point-in-time.
 - No endpoint repeatedly hammers Tushare on page refresh; data is cached or locally synced.
+
+Implemented:
+
+- Added structured local `moneyflow` and `report_rc` tables and included them in the idempotent sync helper.
+- Added `/factors/history`, backed only by local structured Tushare tables, using `moneyflow.trade_date` and `report_rc.report_date` as point-in-time `effective_date` values.
+- Extended `/fundamental` to expose latest optional money-flow and research revision factors when local data exists.
+- Backtest loading now fetches `/factors/history` alongside K-lines and historical fundamentals; the engine merges snapshots as of each rebalance date so later factor snapshots do not leak backward.
+- DeepSeek live scoring payloads and the deterministic dashboard scorer now consume optional money-flow and sell-side revision fields.
+- Signal page and static snapshot data include optional `moneyflow_main_pct_5d` and `research_revision_pct` summaries without requiring those fields to exist.
 
 ## TE-08 Dashboard Data Automation
 
@@ -583,3 +592,57 @@ Blocked:
 Next:
 
 - Start with TE-07.
+
+## Session Note - 2026-06-17 TE-07
+
+Completed:
+
+- Implemented TE-07 money-flow and research revision factors.
+- Added local structured `moneyflow` and `report_rc` storage and sync support.
+- Added `/factors/history` for point-in-time strategy factors and exposed latest factors through `/fundamental`.
+- Wired historical factors into `/api/backtest`; factor and fundamental snapshots are merged as of each rebalance date.
+- Extended DeepSeek payloads, the deterministic dashboard scorer, the live signals page, and static snapshot output with optional money-flow/research fields.
+- Updated current focus to TE-08.
+
+Changed files:
+
+- `pyserver/store.py`
+- `pyserver/main.py`
+- `pyserver/scripts/te02_route_smoke.py`
+- `pyserver/scripts/te07_factor_smoke.py`
+- `pyserver/README.md`
+- `web/lib/pyserver.ts`
+- `web/lib/deepseek.ts`
+- `web/lib/backtest.ts`
+- `web/lib/dashboardBacktest.ts`
+- `web/app/api/backtest/route.ts`
+- `web/app/signals/page.tsx`
+- `web/scripts/snapshot.ts`
+- `web/test/backtest.test.ts`
+- `web/test/dashboard.test.ts`
+- `web/test/pyserver.test.ts`
+- `docs/tushare-enhancement-tracker.md`
+
+Verification:
+
+- `cd pyserver && uv run python -m py_compile main.py store.py scripts\te07_factor_smoke.py scripts\tushare_sync_smoke.py scripts\te02_route_smoke.py`
+- `cd web && .\node_modules\.bin\tsc --noEmit`
+- `cd web && node --test --import tsx test\backtest.test.ts` (17 passed)
+- `cd web && node --test --import tsx test\dashboard.test.ts` (6 passed)
+- `cd web && node --test --import tsx test\pyserver.test.ts` (3 passed)
+- `cd pyserver && uv run python scripts\tushare_sync_smoke.py --symbol 300476.SZ --start 20240101 --end 20260616`
+- `cd pyserver && uv run python scripts\te07_factor_smoke.py --symbols 300476 --start 20240101 --end 20260616`
+- `cd web && npm test` was attempted; 38 tests passed, and the remaining 13 failures were the existing missing `better-sqlite3` native binding issue under local Node v24.15.0.
+
+Smoke result:
+
+- Sync smoke wrote `moneyflow` 592 rows and `report_rc` 162 rows for `300476.SZ`.
+- TE-07 route smoke returned 619 factor snapshots for `300476`, latest `2026-06-16`, with `mf5=0.262`, `buy_ratio=0.5581`, and `revision=9.6616`.
+
+Blocked:
+
+- Full web test suite remains blocked in this environment by the missing `better-sqlite3` native binding.
+
+Next:
+
+- Start with TE-08.

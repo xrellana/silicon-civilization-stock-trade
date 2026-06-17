@@ -17,6 +17,10 @@ function calcPeg(pe?: number | null, profitYoyPct?: number | null) {
   return pe / profitYoyPct;
 }
 
+function fmtPct(value?: number | null, digits = 1) {
+  return value == null ? "—" : `${value.toFixed(digits)}%`;
+}
+
 async function loadSignals() {
   const universe = loadEntries();
   const start = (() => {
@@ -53,6 +57,16 @@ async function loadSignals() {
               gross_margin: fund.gross_margin,
               net_margin: fund.net_margin,
               ocf_to_profit: fund.ocf_to_profit,
+              moneyflow_main_pct_5d: fund.moneyflow_main_pct_5d,
+              moneyflow_main_pct_20d: fund.moneyflow_main_pct_20d,
+              moneyflow_large_net_vol_5d: fund.moneyflow_large_net_vol_5d,
+              moneyflow_retail_net_vol_5d: fund.moneyflow_retail_net_vol_5d,
+              research_report_count: fund.research_report_count,
+              research_buy_ratio: fund.research_buy_ratio,
+              research_eps_median: fund.research_eps_median,
+              research_target_median: fund.research_target_median,
+              research_revision_pct: fund.research_revision_pct,
+              research_upside_pct: fund.research_upside_pct,
             }
           : undefined,
       };
@@ -118,6 +132,8 @@ export default async function SignalsPage() {
                   <th className="num">PE(TTM)</th>
                   <th className="num">利润同比</th>
                   <th className="num">PEG</th>
+                  <th className="num">主力5日</th>
+                  <th className="num">EPS修正</th>
                   <th>理由</th>
                 </tr>
               </thead>
@@ -138,8 +154,10 @@ export default async function SignalsPage() {
                     <td className="num">{signal ? (signal.confidence * 100).toFixed(0) + "%" : "—"}</td>
                     <td className="num">{signal ? (signal.size * 100).toFixed(0) + "%" : "—"}</td>
                     <td className="num">{snapshot?.fundamental?.pe_ttm?.toFixed(1) ?? "—"}</td>
-                    <td className="num">{snapshot?.fundamental?.profit_yoy != null ? `${snapshot.fundamental.profit_yoy.toFixed(1)}%` : "—"}</td>
+                    <td className="num">{fmtPct(snapshot?.fundamental?.profit_yoy)}</td>
                     <td className="num">{calcPeg(snapshot?.fundamental?.pe_ttm, snapshot?.fundamental?.profit_yoy)?.toFixed(2) ?? "—"}</td>
+                    <td className="num">{fmtPct(snapshot?.fundamental?.moneyflow_main_pct_5d, 2)}</td>
+                    <td className="num">{fmtPct(snapshot?.fundamental?.research_revision_pct)}</td>
                     <td className="muted signal-reason">{signal?.rationale ?? "—"}</td>
                   </tr>
                 ))}

@@ -36,7 +36,9 @@ from store import (
     connect as store_connect,
     read_adjusted_klines,
     read_historical_fundamentals,
+    read_historical_signal_factors,
     read_latest_fundamental,
+    read_latest_signal_factors,
 )
 
 # ---------- bootstrap ------------------------------------------------------
@@ -372,6 +374,16 @@ def _local_tushare_fundamental(ts_code: str, market: str) -> dict[str, Any] | No
         return None
 
 
+def _local_tushare_signal_factors(ts_code: str, market: str) -> dict[str, Any] | None:
+    if market not in {"sh", "sz", "bj"}:
+        return None
+    try:
+        with store_connect() as conn:
+            return read_latest_signal_factors(conn, ts_code=ts_code)
+    except sqlite3.Error:
+        return None
+
+
 def _fill_if_missing(out: dict[str, Any], key: str, value: Any) -> None:
     if out.get(key) is None and value is not None:
         out[key] = value
@@ -399,7 +411,20 @@ class Kline(BaseModel):
     limit_down: float | None = None
 
 
-class Fundamental(BaseModel):
+class SignalFactorFields(BaseModel):
+    moneyflow_main_pct_5d: float | None = None
+    moneyflow_main_pct_20d: float | None = None
+    moneyflow_large_net_vol_5d: float | None = None
+    moneyflow_retail_net_vol_5d: float | None = None
+    research_report_count: int | None = None
+    research_buy_ratio: float | None = None
+    research_eps_median: float | None = None
+    research_target_median: float | None = None
+    research_revision_pct: float | None = None
+    research_upside_pct: float | None = None
+
+
+class Fundamental(SignalFactorFields):
     symbol: str
     name: str | None = None
     pe_ttm: float | None = None
@@ -415,7 +440,7 @@ class Fundamental(BaseModel):
     ocf_to_profit: float | None = None
 
 
-class HistoricalFundamental(BaseModel):
+class HistoricalFundamental(SignalFactorFields):
     symbol: str
     effective_date: str
     report_date: str
@@ -430,6 +455,11 @@ class HistoricalFundamental(BaseModel):
     gross_margin: float | None = None
     net_margin: float | None = None
     ocf_to_profit: float | None = None
+
+
+class HistoricalSignalFactor(SignalFactorFields):
+    symbol: str
+    effective_date: str
 
 
 class Analyst(BaseModel):
@@ -823,13 +853,17 @@ def klines(
 
 @app.get("/fundamental", response_model=Fundamental)
 def fundamental(symbol: str):
-    key = f"fund:v4:{symbol}"
+    key = f"fund:v5:{symbol}"
     cached = cache_get(key)
     if cached is not None:
         return cached
 
     ts_code, market = _to_ts_code(symbol)
     out: dict[str, Any] = {"symbol": symbol, "name": _resolve_name(ts_code, market)}
+
+    local_signal_factors = _local_tushare_signal_factors(ts_code, market)
+    if local_signal_factors is not None:
+        out.update(local_signal_factors)
 
     local_fundamental = _local_tushare_fundamental(ts_code, market)
     if local_fundamental is not None:
@@ -911,6 +945,43 @@ def fundamentals_history(
     try:
         with store_connect() as conn:
             rows = read_historical_fundamentals(
+                conn,
+                ts_code=ts_code,
+                start_date=start,
+                end_date=end,
+            )
+    except sqlite3.Error as exc:
+        raise HTTPException(500, f"local store error: {exc}") from exc
+
+    out: list[dict[str, Any]] = [{"symbol": symbol, **row} for row in rows]
+    cache_put(key, out, 24 * 3600)
+    return out
+
+
+@app.get("/factors/history", response_model=list[HistoricalSignalFactor])
+def factors_history(
+    symbol: str = Query(..., description="e.g. 300476, sh600519"),
+    start: str = Query("20230101"),
+    end: str | None = Query(None),
+):
+    end = end or date.today().strftime("%Y%m%d")
+    start, end = _date(start), _date(end)
+    key = f"factorhist:v1:{symbol}:{start}:{end}"
+    cached = cache_get(key)
+    if cached is not None:
+        return cached
+    if start > end:
+        cache_put(key, [], 3600)
+        return []
+
+    ts_code, market = _to_ts_code(symbol)
+    if market not in {"sh", "sz", "bj"}:
+        cache_put(key, [], 24 * 3600)
+        return []
+
+    try:
+        with store_connect() as conn:
+            rows = read_historical_signal_factors(
                 conn,
                 ts_code=ts_code,
                 start_date=start,

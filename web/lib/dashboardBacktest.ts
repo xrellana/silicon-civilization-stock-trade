@@ -43,6 +43,14 @@ interface ScoredStock {
   grossMargin: number | null;
   netMargin: number | null;
   ocfToProfit: number | null;
+  moneyflowMainPct5d: number | null;
+  moneyflowMainPct20d: number | null;
+  moneyflowLargeNetVol5d: number | null;
+  moneyflowRetailNetVol5d: number | null;
+  researchReportCount: number | null;
+  researchBuyRatio: number | null;
+  researchRevisionPct: number | null;
+  researchUpsidePct: number | null;
 }
 
 function finiteOrNull(value: number | null | undefined): number | null {
@@ -161,6 +169,14 @@ export function ruleBasedScorer(options: RuleBasedScorerOptions = {}): Scorer {
         grossMargin: finiteOrNull(s.fundamental?.gross_margin),
         netMargin: finiteOrNull(s.fundamental?.net_margin),
         ocfToProfit: finiteOrNull(s.fundamental?.ocf_to_profit),
+        moneyflowMainPct5d: finiteOrNull(s.fundamental?.moneyflow_main_pct_5d),
+        moneyflowMainPct20d: finiteOrNull(s.fundamental?.moneyflow_main_pct_20d),
+        moneyflowLargeNetVol5d: finiteOrNull(s.fundamental?.moneyflow_large_net_vol_5d),
+        moneyflowRetailNetVol5d: finiteOrNull(s.fundamental?.moneyflow_retail_net_vol_5d),
+        researchReportCount: finiteOrNull(s.fundamental?.research_report_count),
+        researchBuyRatio: finiteOrNull(s.fundamental?.research_buy_ratio),
+        researchRevisionPct: finiteOrNull(s.fundamental?.research_revision_pct),
+        researchUpsidePct: finiteOrNull(s.fundamental?.research_upside_pct),
       });
     }
     if (scored.length === 0) return [];
@@ -204,6 +220,14 @@ export function ruleBasedScorer(options: RuleBasedScorerOptions = {}): Scorer {
       scored.map((s) => themeAvg.get(s.theme || "unclassified") ?? 0),
       "higher",
     );
+    const moneyflow5dScores = rankScores(scored.map((s) => s.moneyflowMainPct5d), "higher");
+    const moneyflow20dScores = rankScores(scored.map((s) => s.moneyflowMainPct20d), "higher");
+    const largeFlowScores = rankScores(scored.map((s) => s.moneyflowLargeNetVol5d), "higher");
+    const retailFlowScores = rankScores(scored.map((s) => s.moneyflowRetailNetVol5d), "lower");
+    const researchCountScores = rankScores(scored.map((s) => s.researchReportCount), "higher");
+    const researchBuyScores = rankScores(scored.map((s) => s.researchBuyRatio), "higher");
+    const researchRevisionScores = rankScores(scored.map((s) => s.researchRevisionPct), "higher");
+    const researchUpsideScores = rankScores(scored.map((s) => s.researchUpsidePct), "higher");
 
     const fScores = scored.map((s, i) => {
       const valuation = weightedAverage([
@@ -236,7 +260,29 @@ export function ruleBasedScorer(options: RuleBasedScorerOptions = {}): Scorer {
         [maScores[i], 0.3],
       ]) ?? 0.5,
     );
-    const tScores = themeScores.map((score) => score ?? 0.5);
+    const moneyflowScores = scored.map((_, i) =>
+      weightedAverage([
+        [moneyflow5dScores[i], 0.45],
+        [moneyflow20dScores[i], 0.25],
+        [largeFlowScores[i], 0.2],
+        [retailFlowScores[i], 0.1],
+      ]),
+    );
+    const researchScores = scored.map((_, i) =>
+      weightedAverage([
+        [researchBuyScores[i], 0.35],
+        [researchRevisionScores[i], 0.35],
+        [researchUpsideScores[i], 0.2],
+        [researchCountScores[i], 0.1],
+      ]),
+    );
+    const tScores = scored.map((_, i) =>
+      weightedAverage([
+        [themeScores[i] ?? 0.5, 0.5],
+        [moneyflowScores[i], 0.3],
+        [researchScores[i], 0.2],
+      ]) ?? 0.5,
+    );
 
     const denominator = totalWeight > 0 ? totalWeight : 1;
     const signals: Signal[] = scored.map((s, i) => {
@@ -252,6 +298,8 @@ export function ruleBasedScorer(options: RuleBasedScorerOptions = {}): Scorer {
         pctText(s.revenueYoy) ? `Rev${pctText(s.revenueYoy)}` : null,
         `Mom${pctText(s.momentum20 * 100)}`,
         `Theme${Math.round(tScores[i] * 100)}`,
+        pctText(s.moneyflowMainPct5d, 2) ? `MF${pctText(s.moneyflowMainPct5d, 2)}` : null,
+        pctText(s.researchRevisionPct) ? `EPSRev${pctText(s.researchRevisionPct)}` : null,
       ].filter((part): part is string => part != null);
       return {
         symbol: s.symbol,

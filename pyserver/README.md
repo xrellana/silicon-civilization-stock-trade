@@ -7,8 +7,9 @@
 | 端点 | TTL | 数据源 |
 |---|---|---|
 | `GET /klines` | 直到下一个 15:30 A 股收盘 | A 股优先本地结构化 `stock_daily + adj_factor + stk_limit`，返回可选真实 `limit_up` / `limit_down`；缺覆盖回退 easy-tdx / `ts.pro_bar(adj='qfq')`；港股 `ak.stock_hk_hist` |
-| `GET /fundamental` | 30 秒到 24 小时 | A 股优先本地结构化 `daily_basic + fina_indicator`；缺字段回退 AkShare 东方财富快照 / `pro.daily_basic` / `pro.fina_indicator` |
+| `GET /fundamental` | 30 秒到 24 小时 | A 股优先本地结构化 `daily_basic + fina_indicator`，并附带已同步的 `moneyflow + report_rc` 最新策略因子；缺字段回退 AkShare 东方财富快照 / `pro.daily_basic` / `pro.fina_indicator` |
 | `GET /fundamentals/history` | 24 小时 | 本地结构化 Tushare point-in-time 快照：`fina_indicator.ann_date` 作为 `effective_date`，估值取 `trade_date <= effective_date` 的最近 `daily_basic`；未同步数据返回 `[]` |
+| `GET /factors/history` | 24 小时 | 本地结构化 Tushare point-in-time 策略因子：`moneyflow.trade_date` 和 `report_rc.report_date` 作为 `effective_date`；未同步数据返回 `[]` |
 | `GET /analyst` | 24 小时 | AkShare 研报/盈利预测优先，缺字段回退 `pro.report_rc` |
 | `GET /analysts` | 24 小时 | 批量包装 `GET /analyst`，避免前端逐行请求 |
 | `GET /spot` | 30 秒 | A 股优先 AkShare 东方财富全市场快照；港股 `ak.stock_hk_hist`；缺失回退 Tushare daily |
@@ -63,9 +64,9 @@ uv run python scripts/tushare_smoke.py
 uv run python scripts/tushare_sync_smoke.py
 ```
 
-该脚本会同步 `trade_cal`、`stock_daily`、`adj_factor`、`stk_limit`、`daily_basic`、
-`fina_indicator`、`income`、`cashflow` 和 `balancesheet`。财报类接口如果
-返回重复的 `ts_code + ann_date + end_date`，会在写入前按主键去重。
+该脚本会同步 `trade_cal`、`stock_daily`、`adj_factor`、`stk_limit`、`moneyflow`、
+`daily_basic`、`fina_indicator`、`income`、`cashflow`、`balancesheet` 和 `report_rc`。财报类接口如果
+返回重复的 `ts_code + ann_date + end_date`，会在写入前按主键去重；`report_rc` 按 `ts_code + report_date + org_name` 去重。
 
 ## TE-02 本地读取 smoke
 
@@ -87,6 +88,16 @@ uv run python scripts/te03_history_smoke.py --symbols 300476,601138,688256 --sta
 ```
 
 该路由使用本地 `fina_indicator.ann_date` 作为 `effective_date`。如果未来数据源没有 `ann_date`，store helper 会按报告期使用保守披露滞后。空区间或未同步历史返回 `[]`。
+
+## TE-07 资金流与研报修正 smoke
+
+确认 `/factors/history` 能从本地 `moneyflow + report_rc` 表返回 point-in-time 策略因子，并且 `/fundamental` 暴露最新可用因子：
+
+```bash
+uv run python scripts/te07_factor_smoke.py --symbols 300476 --start 20240101 --end 20260616
+```
+
+该路由不调用实时 Tushare；如果未先同步 `moneyflow` 或 `report_rc`，对应字段保持缺失，前端信号页和回测会按中性/忽略处理。
 
 ## 为什么用 sidecar？
 
@@ -112,6 +123,9 @@ curl 'http://localhost:8001/fundamental?symbol=300476'
 
 # 历史 point-in-time 基本面（本地 Tushare 表）
 curl 'http://localhost:8001/fundamentals/history?symbol=300476&start=20240101&end=20260616'
+
+# 历史 point-in-time 资金流/研报修正因子（本地 Tushare 表）
+curl 'http://localhost:8001/factors/history?symbol=300476&start=20240101&end=20260616'
 
 # 卖方一致预期（24h 缓存）
 curl 'http://localhost:8001/analyst?symbol=300476'

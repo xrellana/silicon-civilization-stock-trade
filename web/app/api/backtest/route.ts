@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { loadEntries } from "@/lib/universe";
-import { fetchHistoricalFundamentals, fetchKlines, type Kline } from "@/lib/pyserver";
+import { fetchHistoricalFundamentals, fetchHistoricalSignalFactors, fetchKlines, type Kline } from "@/lib/pyserver";
 import { runBacktest, type BacktestConfig, type SymbolSeries } from "@/lib/backtest";
 import { mapPool } from "@/lib/concurrent";
 import { saveBacktestResult } from "@/lib/cache";
@@ -50,14 +50,16 @@ export async function POST(req: NextRequest) {
         let loaded = 0;
         let failed = 0;
         let fundamentalsFailed = 0;
+        let factorsFailed = 0;
         const loadedSeries = await mapPool(universe, LOAD_CONCURRENCY, async (entry): Promise<SymbolSeries | null> => {
           let klines: Kline[] | null = null;
           let fundamentals: SymbolSeries["fundamentals"];
           let why = "";
           try {
-            const [klineResult, fundamentalResult] = await Promise.allSettled([
+            const [klineResult, fundamentalResult, factorResult] = await Promise.allSettled([
               fetchKlines(entry.symbol, aksStart, aksEnd),
               fetchHistoricalFundamentals(entry.symbol, fundamentalsStart, aksEnd),
+              fetchHistoricalSignalFactors(entry.symbol, fundamentalsStart, aksEnd),
             ]);
 
             if (klineResult.status === "fulfilled") {
@@ -67,9 +69,17 @@ export async function POST(req: NextRequest) {
             }
 
             if (fundamentalResult.status === "fulfilled") {
-              fundamentals = fundamentalResult.value.length > 0 ? fundamentalResult.value : undefined;
+              fundamentals = fundamentalResult.value.length > 0 ? [...fundamentalResult.value] : undefined;
             } else {
               fundamentalsFailed++;
+            }
+
+            if (factorResult.status === "fulfilled") {
+              if (factorResult.value.length > 0) {
+                fundamentals = [...(fundamentals ?? []), ...factorResult.value];
+              }
+            } else {
+              factorsFailed++;
             }
 
             if (klines && klines.length < 20) {
@@ -92,7 +102,7 @@ export async function POST(req: NextRequest) {
 
         send({
           type: "log",
-          message: `${series.length} symbols loaded (${failed} failed/skipped, ${fundamentalsFailed} fundamentals failed)`,
+          message: `${series.length} symbols loaded (${failed} failed/skipped, ${fundamentalsFailed} fundamentals failed, ${factorsFailed} factor loads failed)`,
         });
 
         if (series.length === 0) {

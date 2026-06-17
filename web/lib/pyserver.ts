@@ -30,6 +30,16 @@ export interface Fundamental {
   gross_margin?: number | null;
   net_margin?: number | null;
   ocf_to_profit?: number | null;
+  moneyflow_main_pct_5d?: number | null;
+  moneyflow_main_pct_20d?: number | null;
+  moneyflow_large_net_vol_5d?: number | null;
+  moneyflow_retail_net_vol_5d?: number | null;
+  research_report_count?: number | null;
+  research_buy_ratio?: number | null;
+  research_eps_median?: number | null;
+  research_target_median?: number | null;
+  research_revision_pct?: number | null;
+  research_upside_pct?: number | null;
 }
 
 export interface HistoricalFundamental {
@@ -47,6 +57,31 @@ export interface HistoricalFundamental {
   gross_margin?: number | null;
   net_margin?: number | null;
   ocf_to_profit?: number | null;
+  moneyflow_main_pct_5d?: number | null;
+  moneyflow_main_pct_20d?: number | null;
+  moneyflow_large_net_vol_5d?: number | null;
+  moneyflow_retail_net_vol_5d?: number | null;
+  research_report_count?: number | null;
+  research_buy_ratio?: number | null;
+  research_eps_median?: number | null;
+  research_target_median?: number | null;
+  research_revision_pct?: number | null;
+  research_upside_pct?: number | null;
+}
+
+export interface HistoricalSignalFactor {
+  symbol: string;
+  effective_date: string;
+  moneyflow_main_pct_5d?: number | null;
+  moneyflow_main_pct_20d?: number | null;
+  moneyflow_large_net_vol_5d?: number | null;
+  moneyflow_retail_net_vol_5d?: number | null;
+  research_report_count?: number | null;
+  research_buy_ratio?: number | null;
+  research_eps_median?: number | null;
+  research_target_median?: number | null;
+  research_revision_pct?: number | null;
+  research_upside_pct?: number | null;
 }
 
 const inflight = new Map<string, Promise<unknown>>();
@@ -90,6 +125,12 @@ export function fetchHistoricalFundamentals(symbol: string, start = "20230101", 
   const params: Record<string, string> = { symbol, start };
   if (end) params.end = end;
   return get<HistoricalFundamental[]>("/fundamentals/history", params);
+}
+
+export function fetchHistoricalSignalFactors(symbol: string, start = "20230101", end?: string) {
+  const params: Record<string, string> = { symbol, start };
+  if (end) params.end = end;
+  return get<HistoricalSignalFactor[]>("/factors/history", params);
 }
 
 export interface Analyst {
