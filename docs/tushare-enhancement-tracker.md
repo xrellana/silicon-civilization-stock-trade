@@ -1,7 +1,7 @@
 # Tushare Enhancement Tracker
 
 Last updated: 2026-06-17
-Current focus: TE-09 Documentation and operating guide
+Current focus: Tushare enhancement complete; no open TE items
 
 This file is the handoff point for multi-session development. New sessions should read `AGENTS.md` and this tracker first, then continue from the first item whose status is not `done`.
 
@@ -25,7 +25,7 @@ Status legend:
 | TE-06 | Real A-share trading constraints | done | Backtest uses real limit-up/limit-down and suspension data where available instead of only board-level heuristics. | `pyserver/main.py`, `web/lib/backtest.ts`, `web/test/backtest.test.ts` | `cd web && npm test` |
 | TE-07 | Money-flow and research revision factors | done | Strategy inputs include Tushare money flow and sell-side revision signals without breaking existing signal pages when data is missing. | `pyserver/main.py`, `web/lib/deepseek.ts`, `web/app/signals/page.tsx` | API smoke tests plus `cd web && npm test` |
 | TE-08 | Dashboard data automation | done | Dashboard build no longer requires agent-only kimi-datasource CSVs; it can build from local Tushare-backed data. | `web/lib/dashboardData.ts`, `web/scripts/build-dashboard.ts`, `AGENTS.md`, `README.md` | `cd web && npx tsx scripts/build-dashboard.ts` |
-| TE-09 | Documentation and operating guide | todo | README files explain data sync, required env vars, cache policy, verification commands, and known limitations. | `README.md`, `pyserver/README.md`, this file | Manual doc review |
+| TE-09 | Documentation and operating guide | done | README files explain data sync, required env vars, cache policy, verification commands, and known limitations. | `README.md`, `pyserver/README.md`, this file | Manual doc review |
 
 ## TE-00 Tushare Capability Audit
 
@@ -283,7 +283,7 @@ Implemented:
 
 ## TE-09 Documentation And Operating Guide
 
-Status: todo
+Status: done
 
 Goal:
 Make the enhanced system easy to operate in future sessions.
@@ -294,6 +294,12 @@ Acceptance:
 - `pyserver/README.md` documents new endpoints and data sync commands.
 - This tracker is updated after every implementation session.
 - Each completed item records verification commands and any known caveats.
+
+Implemented:
+
+- Root README now documents required env vars, Tushare data operating flow, dashboard generation, cache boundaries, cleanup guidance, and known limitations.
+- `pyserver/README.md` now documents the two-layer `cache.db` model, structured Tushare tables, sync commands, endpoint cache policy, verification checklist, and operator caveats.
+- Tracker status now reflects that all TE-00 through TE-09 items are complete.
 
 ## Session Handoff Template
 
@@ -691,3 +697,32 @@ Blocked:
 Next:
 
 - Start with TE-09.
+
+## Session Note - 2026-06-17 TE-09
+
+Completed:
+
+- Implemented TE-09 documentation and operating guide.
+- Added root README guidance for env vars, Tushare sync flow, dashboard generation, cache policy, cleanup, verification, and known limitations.
+- Added pyserver operating guidance for structured Tushare tables, one-symbol sync commands, endpoint cache policy, verification checklist, and sidecar caveats.
+- Marked the Tushare enhancement tracker complete with no remaining open TE items.
+
+Changed files:
+
+- `README.md`
+- `pyserver/README.md`
+- `docs/tushare-enhancement-tracker.md`
+
+Verification:
+
+- Manual documentation review.
+- `git -c safe.directory=C:/Users/zanec/tmp/silicon-civilization-stock-trade diff --check` (passed; only CRLF normalization warnings for touched README files).
+- `rg -n "环境变量|Tushare 数据运营流程|缓存策略|已知限制|结构化 Tushare 表|验证清单|Status: done|Session Note - 2026-06-17 TE-09|no open TE items" README.md pyserver\README.md docs\tushare-enhancement-tracker.md`
+
+Blocked:
+
+- None.
+
+Next:
+
+- No open Tushare enhancement item remains. Future work should start from a new tracker item or a focused follow-up request.

@@ -2,7 +2,12 @@
 
 基于 FastAPI 的轻量 sidecar，封装 [Tushare Pro](https://tushare.pro) 与 AkShare，只对外暴露 Next.js 网站需要的端点。
 
-所有响应都写入 `cache.db`（SQLite），按端点设置分层 TTL：
+`cache.db`（SQLite）同时保存两类数据：
+
+- `cache` 响应缓存表：按端点 TTL 缓存 HTTP 返回值，减少上游请求。
+- 结构化 Tushare 表：长期复用的本地市场数据，供 `/klines`、`/fundamental`、`/fundamentals/history`、`/factors/history` 和 dashboard 构建读取。
+
+端点响应缓存策略：
 
 | 端点 | TTL | 数据源 |
 |---|---|---|
@@ -15,15 +20,22 @@
 | `GET /spot` | 30 秒 | A 股优先 AkShare 东方财富全市场快照；港股 `ak.stock_hk_hist`；缺失回退 Tushare daily |
 | `GET /spots` | 30 秒 | 批量包装 `GET /spot`，优先读取 `cache.db`，避免前端逐行请求 |
 
-## Token
+## Token 与环境变量
 
 需要 [Tushare Pro 账号](https://tushare.pro/register)。把 token 放进 `pyserver/.env`（已 gitignore）：
 
 ```
 TUSHARE_TOKEN=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+# 可选：自定义 Tushare API 代理
+# TUSHARE_API_URL=http://your-proxy-host:port/dataapi
 ```
 
 启动时通过 `python-dotenv` 自动加载。
+
+| 变量 | 必填 | 说明 |
+|---|---|---|
+| `TUSHARE_TOKEN` | 是 | Tushare Pro token。不要提交到 Git。 |
+| `TUSHARE_API_URL` | 否 | 覆盖 Tushare SDK 默认 API 地址，用于本地代理或专线环境。 |
 
 ## 运行
 
@@ -39,6 +51,64 @@ uv run uvicorn main:app --port 8001 --reload
 ```bash
 uv add <pkg>           # 写入 pyproject.toml + uv.lock
 uv lock --upgrade      # 整体升级
+```
+
+## 结构化 Tushare 表
+
+同步脚本会把本地可回测的数据写进这些表，所有写入都是主键 upsert，可重复执行：
+
+| 表 | 主键 | 用途 |
+|---|---|---|
+| `stock_daily` | `ts_code, trade_date` | A 股日线原始 OHLCV。 |
+| `adj_factor` | `ts_code, trade_date` | 复权因子，和日线合成 qfq/hfq/raw K 线。 |
+| `stk_limit` | `ts_code, trade_date` | 真实涨停/跌停价，回测买卖约束优先使用。 |
+| `moneyflow` | `ts_code, trade_date` | 主力/大单资金流，生成策略因子。 |
+| `daily_basic` | `ts_code, trade_date` | PE/PB/PS、市值、换手等估值数据。 |
+| `fina_indicator` | `ts_code, ann_date, end_date` | ROE、利润率、收入/利润增速、现金流质量等 point-in-time 基本面。 |
+| `income` / `cashflow` / `balancesheet` | `ts_code, ann_date, end_date` | 财报补充字段，和 `fina_indicator` 一起构成基本面快照。 |
+| `report_rc` | `ts_code, report_date, org_name` | 卖方 EPS/PE/目标价区间和评级，用于研报修正因子。 |
+| `trade_cal` | `exchange, cal_date` | 交易日历。 |
+
+`cache` 响应缓存表和这些结构化表在同一个 SQLite 文件中，但用途不同。删除整个 `cache.db` 会同时删除响应缓存和已同步市场数据。
+
+## 标准运营流程
+
+1. 审计当前 token 可用能力：
+
+```bash
+uv run python scripts/tushare_smoke.py
+```
+
+2. 同步需要回测或生成 dashboard 的 A 股标的。脚本一次同步一个 `ts_code`：
+
+```bash
+uv run python scripts/tushare_sync_smoke.py --symbol 300476.SZ --start 20240101 --end 20260616
+uv run python scripts/tushare_sync_smoke.py --symbol 601138.SH --start 20240101 --end 20260616
+uv run python scripts/tushare_sync_smoke.py --symbol 688256.SH --start 20240101 --end 20260616
+```
+
+全量运行时，从 `web/data/universe.json` 取 A 股代码并逐只执行同类命令。港股不进入这些结构化 Tushare 表，仍由 AkShare 端点实时或缓存读取。
+
+3. 启动 sidecar：
+
+```bash
+uv run uvicorn main:app --port 8001 --reload
+```
+
+4. 验证本地表读取路径：
+
+```bash
+curl http://localhost:8001/health
+uv run python scripts/te02_route_smoke.py --symbols 300476,601138,688256 --start 20240101 --end 20260616
+uv run python scripts/te03_history_smoke.py --symbols 300476,601138,688256 --start 20240101 --end 20260616
+uv run python scripts/te07_factor_smoke.py --symbols 300476 --start 20240101 --end 20260616
+```
+
+5. 回到 `web/` 生成 dashboard：
+
+```bash
+cd ../web
+npx tsx scripts/build-dashboard.ts
 ```
 
 ## Tushare 能力审计
@@ -67,6 +137,14 @@ uv run python scripts/tushare_sync_smoke.py
 该脚本会同步 `trade_cal`、`stock_daily`、`adj_factor`、`stk_limit`、`moneyflow`、
 `daily_basic`、`fina_indicator`、`income`、`cashflow`、`balancesheet` 和 `report_rc`。财报类接口如果
 返回重复的 `ts_code + ann_date + end_date`，会在写入前按主键去重；`report_rc` 按 `ts_code + report_date + org_name` 去重。
+常用参数：
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--symbol` | `300476.SZ` | A 股 Tushare `ts_code`。 |
+| `--start` | `20240101` | 开始日期，`YYYYMMDD`。 |
+| `--end` | 当天 | 结束日期，`YYYYMMDD`。 |
+| `--exchange` | `SSE` | 交易日历交易所。 |
 
 ## TE-02 本地读取 smoke
 
@@ -108,6 +186,46 @@ Tushare 仅有 Python SDK，AkShare 也主要在 Python 生态使用。把它们
 - HK 接口的 token-bucket 限速（`pro.hk_daily` 免费档 2 次/分钟）。
 - A 股 AkShare 全市场快照复用（30 秒缓存），让现价、PE/PB、市值更新不再按股票逐只打 Tushare。
 - 名称缓存（`stock_basic` / `hk_basic` 进程内 LRU）。
+
+## 缓存策略与清理
+
+- `/klines` 的响应缓存 TTL 到下一次中国市场 15:30 收盘后刷新；`/spot` 和 `/spots` 为 30 秒；历史基本面、历史策略因子、分析师接口一般为 24 小时。
+- `cache` 表保存序列化 HTTP 响应；结构化 Tushare 表保存可查询的原始数据。重复同步结构化表不会重置响应缓存 TTL。
+- 只想强制端点重新组装响应时，清空 SQLite `cache` 表即可；不要删除结构化表。
+- 需要从零重建本地市场数据时，可以停止 sidecar 后删除 `pyserver/cache.db`，再重新运行同步脚本。不要提交该文件。
+- `report_rc` 和港股 Tushare 相关接口有限速；sidecar 对相关路径做了 token-bucket 限流，批量运行时仍应预期较长耗时。
+
+## 验证清单
+
+文档或脚本变更至少做语法检查；涉及 web 类型或数据 shape 时再跑 web 检查：
+
+```bash
+# Python 语法检查
+uv run python -m py_compile main.py store.py scripts/tushare_smoke.py scripts/tushare_sync_smoke.py scripts/te02_route_smoke.py scripts/te03_history_smoke.py scripts/te07_factor_smoke.py
+
+# 本地结构化数据和端点 smoke
+uv run python scripts/tushare_sync_smoke.py --symbol 300476.SZ --start 20240101 --end 20260616
+uv run python scripts/te02_route_smoke.py --symbols 300476,601138,688256 --start 20240101 --end 20260616
+uv run python scripts/te03_history_smoke.py --symbols 300476,601138,688256 --start 20240101 --end 20260616
+uv run python scripts/te07_factor_smoke.py --symbols 300476 --start 20240101 --end 20260616
+
+# web 侧，从 ../web 执行
+./node_modules/.bin/tsc --noEmit
+node --test --import tsx test/dashboard-data.test.ts
+node --test --import tsx test/dashboard.test.ts
+node --test --import tsx test/pyserver.test.ts
+node --test --import tsx test/backtest.test.ts
+```
+
+`npm test` 会覆盖全部 TypeScript tests，但依赖 `better-sqlite3` 原生绑定。若本机 Node 版本过新或缺少 C++ build tools，可能需要先解决原生模块安装问题。
+
+## 已知限制
+
+- 历史基本面和策略因子只来自本地结构化 Tushare 表；未同步标的或日期区间返回 `[]`，前端和回测会按缺失/中性处理。
+- point-in-time 基本面优先使用 `fina_indicator.ann_date` 控制生效日；若未来数据源缺少公告日，只能使用保守披露滞后。
+- `tushare_sync_smoke.py` 是单标的运营脚本，不是调度器；生产级全量刷新仍需要外部 cron、任务编排或后续批量脚本。
+- AkShare、easy-tdx 和实时 Tushare fallback 仍可能受网络、限速和上游字段变更影响；本地结构化路径通过 smoke 脚本单独验证。
+- Dashboard 默认依赖正在运行且可访问的 `PYSERVER_URL`；pyserver 未启动或本地同步覆盖不足时，生成脚本会跳过标的或失败。
 
 ## 端点速查
 

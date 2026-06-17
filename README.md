@@ -50,6 +50,92 @@ pyserver 当前数据源策略：
 - `/analyst` 与 `/analysts`：优先 AkShare 研报/盈利预测，失败后回退 Tushare `report_rc`。
 - `/spot` 与 `/spots`：A 股优先 AkShare 东方财富快照，港股使用 AkShare 港股历史行情，失败后回退 Tushare 日线。
 
+## 环境变量
+
+`pyserver/.env`：
+
+| 变量 | 必填 | 用途 |
+|---|---|---|
+| `TUSHARE_TOKEN` | 是 | Tushare Pro token，用于同步结构化行情、估值、财务、资金流、涨跌停和研报数据。 |
+| `TUSHARE_API_URL` | 否 | 自定义 Tushare API 代理地址；不设置时使用 SDK 默认地址。 |
+
+`web/.env.local`：
+
+| 变量 | 必填 | 用途 |
+|---|---|---|
+| `PYSERVER_URL` | 建议 | pyserver 地址，默认 `http://localhost:8001`。 |
+| `DEEPSEEK_API_KEY` | 信号/回测需要 | DeepSeek API key。 |
+| `DEEPSEEK_BASE_URL` | 信号/回测需要 | DeepSeek OpenAI-compatible base URL。 |
+| `DEEPSEEK_MODEL` | 否 | 实时信号页使用的模型。 |
+| `DEEPSEEK_MODEL_BACKTEST` | 否 | LLM 回测 sweep 使用的模型。 |
+
+Dashboard 生成脚本还支持这些运行时变量：`DASHBOARD_SOURCE`、`DASHBOARD_START`、`DASHBOARD_END`、`DASHBOARD_REBALANCE`、`DASHBOARD_MAX_POSITIONS`、`DASHBOARD_MIN_HOLD_BARS`、`DASHBOARD_REBALANCE_THRESHOLD_PCT`、`DASHBOARD_PYSERVER_CONCURRENCY`、`DASHBOARD_BENCHMARK_SYMBOL` 和 `DASHBOARD_CACHE`。默认 `DASHBOARD_SOURCE=pyserver`。
+
+## Tushare 数据运营流程
+
+1. 配置并审计 token：
+
+```bash
+cd pyserver
+cp env.example .env
+# 在 .env 中设置 TUSHARE_TOKEN；如需代理再设置 TUSHARE_API_URL
+uv sync
+uv run python scripts/tushare_smoke.py
+```
+
+2. 同步结构化本地数据。当前同步脚本按单个 A 股 `ts_code` 写入 `pyserver/cache.db`，包括 `stock_daily`、`adj_factor`、`stk_limit`、`moneyflow`、`daily_basic`、`fina_indicator`、`income`、`cashflow`、`balancesheet`、`report_rc` 和 `trade_cal`：
+
+```bash
+cd pyserver
+uv run python scripts/tushare_sync_smoke.py --symbol 300476.SZ --start 20240101 --end 20260616
+uv run python scripts/tushare_sync_smoke.py --symbol 601138.SH --start 20240101 --end 20260616
+uv run python scripts/tushare_sync_smoke.py --symbol 688256.SH --start 20240101 --end 20260616
+```
+
+全量运营时对 `web/data/universe.json` 中的 A 股逐只执行同类同步；港股历史行情仍走 AkShare，不写入这些 Tushare 结构化表。同步脚本是幂等 upsert，可以重复跑同一日期区间来补齐或刷新数据。
+
+3. 启动 sidecar 并做本地读取验证：
+
+```bash
+cd pyserver
+uv run uvicorn main:app --port 8001 --reload
+
+# 另开一个终端
+curl http://localhost:8001/health
+uv run python scripts/te02_route_smoke.py --symbols 300476,601138,688256 --start 20240101 --end 20260616
+uv run python scripts/te03_history_smoke.py --symbols 300476,601138,688256 --start 20240101 --end 20260616
+uv run python scripts/te07_factor_smoke.py --symbols 300476 --start 20240101 --end 20260616
+```
+
+4. 生成 dashboard 数据：
+
+```bash
+cd web
+npx tsx scripts/build-dashboard.ts
+```
+
+如果需要离线复现旧 CSV 快照，显式设置：
+
+```bash
+cd web
+DASHBOARD_SOURCE=csv DASHBOARD_CACHE=.cache/datasource npx tsx scripts/build-dashboard.ts
+```
+
+## 缓存策略与清理
+
+- `pyserver/cache.db` 同时保存两类数据：短 TTL HTTP 响应缓存表 `cache`，以及长期复用的结构化 Tushare 表。
+- 结构化表通过主键 `INSERT OR REPLACE` 幂等更新；删除整个 `cache.db` 会同时清掉响应缓存和已同步市场数据。
+- 如果只想让 `/klines`、`/fundamental`、`/spot` 等端点重新取数，清空 SQLite 的 `cache` 表即可；不要删除结构化表，除非要从零重建本地 Tushare 数据。
+- `web` 侧 SQLite 缓存用于 DeepSeek 回包和历史回测信号，避免重复调用模型；生成物 `web/data/dashboard-backtest.json` 是可重建输出。
+
+## 已知限制
+
+- point-in-time 基本面和策略因子只覆盖已经同步进 `pyserver/cache.db` 的标的和日期区间；未同步历史返回空数组或按中性缺失处理。
+- 财报披露日优先使用 Tushare `ann_date`；如果未来数据源缺少披露日，代码会使用保守滞后规则，精度低于真实公告日。
+- `report_rc` 和港股 Tushare 相关接口有较强限速，sidecar 已限流，但批量同步仍可能较慢。
+- Dashboard 默认依赖正在运行的 pyserver；`http://localhost:8001/health` 不通时，`scripts/build-dashboard.ts` 无法从 Tushare 本地表构建。
+- `npm test` 依赖 `better-sqlite3` 原生绑定；在 Node 版本过新或缺少 C++ build tools 的机器上可能需要切换到项目支持的 Node 版本或安装本机构建工具。
+
 ## 快速开始
 
 ### 1. 启动 Python sidecar
@@ -86,7 +172,7 @@ PYSERVER_URL=http://localhost:8001
 
 ### 3. 生成 Dashboard 回测数据
 
-先启动 `pyserver`，并确认需要的 A 股标的已经同步进 `pyserver/cache.db` 的结构化 Tushare 表，然后运行：
+先启动 `pyserver`，并按上面的 Tushare 数据运营流程确认需要的 A 股标的已经同步进 `pyserver/cache.db` 的结构化 Tushare 表，然后运行：
 
 ```bash
 cd web
