@@ -1,12 +1,17 @@
-// Utilities for loading dashboard backtest inputs from data-source CSV caches.
-//
-// The CSVs themselves are produced by the agent via the kimi-datasource MCP
-// plugin (stock_finance_data), because the plugin is only available in the
-// agent runtime. This module reads the cached files and turns them into the
-// SymbolSeries structure expected by lib/backtest.ts.
+// Utilities for loading dashboard backtest inputs. The default dashboard build
+// path reads from the local pyserver/Tushare sidecar; the CSV helpers remain as
+// an explicit compatibility path for older .cache/datasource snapshots.
 import fs from "node:fs";
 import path from "node:path";
-import type { Kline } from "./pyserver";
+import { mapPool } from "./concurrent";
+import {
+  fetchHistoricalFundamentals,
+  fetchHistoricalSignalFactors,
+  fetchKlines,
+  type HistoricalFundamental,
+  type HistoricalSignalFactor,
+  type Kline,
+} from "./pyserver";
 import type { FundamentalSnapshot, SymbolSeries } from "./backtest";
 import type { UniverseEntry } from "./universe";
 
@@ -29,9 +34,37 @@ export interface FinancialRow {
   revenueYoy?: number | null;
 }
 
+export interface PyserverDashboardBuildOptions {
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  concurrency?: number;
+  minBars?: number;
+  benchmarkSymbol?: string;
+  onProgress?: (progress: { done: number; total: number }) => void;
+  onLog?: (message: string) => void;
+}
+
+export interface PyserverDashboardBuildStats {
+  total: number;
+  loaded: number;
+  skipped: number;
+  klineFailed: number;
+  fundamentalsFailed: number;
+  factorsFailed: number;
+  benchmarkFailed: boolean;
+}
+
+export interface DashboardSeriesBuildResult {
+  series: SymbolSeries[];
+  benchmark: PriceRow[];
+  stats: PyserverDashboardBuildStats;
+}
+
 /** Convert project symbol (e.g. "300308") to data-source ticker ("300308.SZ"). */
 export function toDataSourceTicker(symbol: string): string {
   const s = symbol.trim();
+  const prefixed = s.match(/^(sh|sz|bj)(\d+)$/i);
+  if (prefixed) return `${prefixed[2]}.${prefixed[1].toUpperCase()}`;
   if (/\.(SH|SZ|BJ|HK)$/i.test(s)) return s.toUpperCase();
   if (/^(60|68|9)/.test(s)) return `${s}.SH`;
   if (/^(00|30|20)/.test(s)) return `${s}.SZ`;
@@ -42,6 +75,44 @@ export function toDataSourceTicker(symbol: string): string {
 /** Inverse of toDataSourceTicker — strip the exchange suffix. */
 export function toProjectSymbol(ticker: string): string {
   return ticker.replace(/\.(SH|SZ|BJ|HK)$/i, "");
+}
+
+function compactDate(date: string): string {
+  return date.replaceAll("-", "");
+}
+
+function addDays(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function positiveInteger(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : fallback;
+}
+
+function klineToPriceRow(symbol: string, row: Kline): PriceRow {
+  return {
+    date: row.date,
+    open: row.open,
+    high: row.high,
+    low: row.low,
+    close: row.close,
+    volume: row.volume,
+    ticker: toDataSourceTicker(symbol),
+  };
+}
+
+export function mergePointInTimeSnapshots(
+  fundamentals: HistoricalFundamental[],
+  factors: HistoricalSignalFactor[],
+): FundamentalSnapshot[] | undefined {
+  const merged: FundamentalSnapshot[] = [...fundamentals, ...factors]
+    .filter((snapshot) => Boolean(snapshot.effective_date))
+    .sort((a, b) => a.effective_date!.localeCompare(b.effective_date!));
+  return merged.length > 0 ? merged : undefined;
 }
 
 function parseNumber(v: string | undefined): number | null {
@@ -228,6 +299,98 @@ export function loadFinancialRows(cacheDir: string): {
     }
   }
   return { growth, profitability };
+}
+
+/** Build SymbolSeries list from the local pyserver/Tushare sidecar. */
+export async function buildSymbolSeriesFromPyserver(
+  entries: UniverseEntry[],
+  options: PyserverDashboardBuildOptions,
+): Promise<DashboardSeriesBuildResult> {
+  const concurrency = positiveInteger(options.concurrency, 6);
+  const minBars = positiveInteger(options.minBars, 30);
+  const klineStart = compactDate(addDays(options.startDate, -120));
+  const fundamentalsStart = compactDate(addDays(options.startDate, -550));
+  const end = compactDate(options.endDate);
+  const benchmarkSymbol = options.benchmarkSymbol ?? "sh000300";
+
+  const stats: PyserverDashboardBuildStats = {
+    total: entries.length,
+    loaded: 0,
+    skipped: 0,
+    klineFailed: 0,
+    fundamentalsFailed: 0,
+    factorsFailed: 0,
+    benchmarkFailed: false,
+  };
+
+  let done = 0;
+  options.onProgress?.({ done, total: entries.length });
+  const loaded = await mapPool(entries, concurrency, async (entry): Promise<SymbolSeries | null> => {
+    let why = "";
+    const [klineResult, fundamentalResult, factorResult] = await Promise.allSettled([
+      fetchKlines(entry.symbol, klineStart, end),
+      fetchHistoricalFundamentals(entry.symbol, fundamentalsStart, end),
+      fetchHistoricalSignalFactors(entry.symbol, fundamentalsStart, end),
+    ]);
+
+    let klines: Kline[] | null = null;
+    if (klineResult.status === "fulfilled") {
+      klines = klineResult.value;
+    } else {
+      stats.klineFailed++;
+      why = klineResult.reason instanceof Error
+        ? klineResult.reason.message
+        : String(klineResult.reason);
+    }
+
+    const fundamentals = fundamentalResult.status === "fulfilled"
+      ? fundamentalResult.value
+      : [];
+    if (fundamentalResult.status === "rejected") {
+      stats.fundamentalsFailed++;
+    }
+
+    const factors = factorResult.status === "fulfilled" ? factorResult.value : [];
+    if (factorResult.status === "rejected") {
+      stats.factorsFailed++;
+    }
+
+    done++;
+    options.onProgress?.({ done, total: entries.length });
+
+    if (!klines || klines.length < minBars) {
+      stats.skipped++;
+      const reason = why || `only ${klines?.length ?? 0} bars`;
+      options.onLog?.(`skip ${entry.symbol} ${entry.name}: ${reason.slice(0, 160)}`);
+      return null;
+    }
+
+    stats.loaded++;
+    return {
+      entry,
+      klines,
+      fundamentals: mergePointInTimeSnapshots(fundamentals, factors),
+    };
+  });
+
+  let benchmark: PriceRow[] = [];
+  try {
+    const rows = await fetchKlines(benchmarkSymbol, klineStart, end);
+    benchmark = rows.map((row) => klineToPriceRow(benchmarkSymbol, row));
+  } catch (error) {
+    stats.benchmarkFailed = true;
+    options.onLog?.(
+      `benchmark ${benchmarkSymbol} unavailable: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+
+  return {
+    series: loaded.filter((item): item is SymbolSeries => item !== null),
+    benchmark,
+    stats,
+  };
 }
 
 /** Build SymbolSeries list ready for runBacktest. */

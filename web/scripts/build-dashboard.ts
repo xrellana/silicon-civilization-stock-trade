@@ -1,25 +1,31 @@
-// Build the dashboard backtest data file using cached data-source CSVs.
+// Build the dashboard backtest data file.
 //
-// Data fetching is done by the agent via the kimi-datasource MCP plugin because
-// the plugin is only available in the agent runtime. The fetched CSVs should be
-// placed in:
-//   web/.cache/datasource/prices/      (one CSV per batch from get_price)
-//   web/.cache/datasource/financials/  (growth + profitability CSVs)
+// Default source:
+//   Run pyserver locally with structured Tushare data in pyserver/cache.db, then
+//   run `cd web && npx tsx scripts/build-dashboard.ts`.
 //
-// Then run:
-//   cd web && npx tsx scripts/build-dashboard.ts
+// Legacy CSV compatibility:
+//   DASHBOARD_SOURCE=csv DASHBOARD_CACHE=.cache/datasource npx tsx scripts/build-dashboard.ts
+//   Expected CSV layout:
+//     web/.cache/datasource/prices/
+//     web/.cache/datasource/financials/
 //
 // Env overrides:
 //   DASHBOARD_START=2024-01-01  DASHBOARD_END=2026-06-12
 //   DASHBOARD_REBALANCE=30      DASHBOARD_MAX_POSITIONS=6
 //   DASHBOARD_MIN_HOLD_BARS=45  DASHBOARD_REBALANCE_THRESHOLD_PCT=5
-//   DASHBOARD_CACHE=.cache/datasource
+//   DASHBOARD_SOURCE=pyserver   DASHBOARD_PYSERVER_CONCURRENCY=6
+//   DASHBOARD_BENCHMARK_SYMBOL=sh000300
 import fs from "node:fs";
 import path from "node:path";
 import { loadEntries } from "../lib/universe";
-import { runBacktest, type BacktestConfig, type BacktestResult } from "../lib/backtest";
+import { runBacktest, type BacktestConfig, type BacktestResult, type SymbolSeries } from "../lib/backtest";
 import { ruleBasedScorer } from "../lib/dashboardBacktest";
-import { buildSymbolSeries, type PriceRow } from "../lib/dashboardData";
+import {
+  buildSymbolSeries,
+  buildSymbolSeriesFromPyserver,
+  type PriceRow,
+} from "../lib/dashboardData";
 
 const today = new Date().toISOString().slice(0, 10);
 const startDate = process.env.DASHBOARD_START ?? "2024-01-01";
@@ -28,6 +34,9 @@ const rebalanceEveryNDays = Number(process.env.DASHBOARD_REBALANCE ?? 30);
 const maxPositions = Number(process.env.DASHBOARD_MAX_POSITIONS ?? 6);
 const minHoldBars = Number(process.env.DASHBOARD_MIN_HOLD_BARS ?? 45);
 const rebalanceThresholdPct = Number(process.env.DASHBOARD_REBALANCE_THRESHOLD_PCT ?? 5);
+const dataSource = (process.env.DASHBOARD_SOURCE ?? "pyserver").toLowerCase();
+const pyserverConcurrency = Number(process.env.DASHBOARD_PYSERVER_CONCURRENCY ?? 6);
+const benchmarkSymbol = process.env.DASHBOARD_BENCHMARK_SYMBOL ?? "sh000300";
 const cacheDir = path.resolve(process.cwd(), process.env.DASHBOARD_CACHE ?? ".cache/datasource");
 const outFile = path.resolve(process.cwd(), "data", "dashboard-backtest.json");
 
@@ -137,23 +146,57 @@ function computeThemePerformance(
 }
 
 async function main() {
-  if (!fs.existsSync(cacheDir)) {
-    console.error(`Cache directory not found: ${cacheDir}`);
-    console.error(
-      "Please fetch data-source CSVs first. See AGENTS.md for the dashboard data-fetching steps.",
-    );
-    process.exit(1);
-  }
-
   const universe = loadEntries();
   console.log(`Loaded ${universe.length} universe entries`);
 
-  const { series, benchmark } = buildSymbolSeries(universe, cacheDir);
-  console.log(`Built ${series.length} price series, benchmark ${benchmark.length} bars`);
-
-  if (series.length === 0) {
-    console.error("No usable price series found. Check cached CSVs in", cacheDir);
+  let input: { series: SymbolSeries[]; benchmark: PriceRow[] };
+  if (dataSource === "pyserver") {
+    console.log(
+      `Loading dashboard inputs from pyserver (concurrency=${pyserverConcurrency}, benchmark=${benchmarkSymbol})`,
+    );
+    const pyserverInput = await buildSymbolSeriesFromPyserver(universe, {
+      startDate,
+      endDate,
+      concurrency: pyserverConcurrency,
+      benchmarkSymbol,
+      onProgress: ({ done, total }) => {
+        if (done === 0 || done === total || done % 10 === 0) {
+          console.log(`Loaded ${done}/${total} symbols from pyserver`);
+        }
+      },
+      onLog: (message) => console.warn(message),
+    });
+    input = pyserverInput;
+    console.log(
+      `Built ${input.series.length} pyserver price series ` +
+        `(${pyserverInput.stats.skipped} skipped, ${pyserverInput.stats.klineFailed} kline failures, ` +
+        `${pyserverInput.stats.fundamentalsFailed} fundamental failures, ${pyserverInput.stats.factorsFailed} factor failures), ` +
+        `benchmark ${input.benchmark.length} bars`,
+    );
+  } else if (dataSource === "csv") {
+    if (!fs.existsSync(cacheDir)) {
+      console.error(`Cache directory not found: ${cacheDir}`);
+      console.error("Set DASHBOARD_SOURCE=pyserver, or provide legacy CSVs under DASHBOARD_CACHE.");
+      process.exit(1);
+    }
+    input = buildSymbolSeries(universe, cacheDir);
+    console.log(`Built ${input.series.length} CSV price series, benchmark ${input.benchmark.length} bars`);
+  } else {
+    console.error(`Unsupported DASHBOARD_SOURCE=${dataSource}. Expected "pyserver" or "csv".`);
     process.exit(1);
+  }
+
+  const { series, benchmark } = input;
+  if (series.length === 0) {
+    console.error(
+      dataSource === "pyserver"
+        ? "No usable price series loaded from pyserver. Check PYSERVER_URL and local Tushare sync coverage."
+        : `No usable price series found. Check cached CSVs in ${cacheDir}`,
+    );
+    process.exit(1);
+  }
+  if (benchmark.length === 0) {
+    console.warn("Benchmark series is empty; dashboard will still be generated without a benchmark curve.");
   }
 
   const cfg: BacktestConfig = {

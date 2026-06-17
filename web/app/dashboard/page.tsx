@@ -58,8 +58,8 @@ export default function DashboardPage() {
           <div className="eyebrow">Dashboard</div>
           <h1>策略 Dashboard</h1>
           <p>
-            基于项目股票池与 40/30/30 选股逻辑的规则化回测。数据来自 stock_finance_data，
-            前复权价格、财报披露延迟处理，避免未来信息泄露。
+            基于项目股票池与 40/30/30 选股逻辑的规则化回测。数据来自本地 pyserver/Tushare，
+            前复权价格、财报披露延迟和资金/研报因子均按 point-in-time 处理。
           </p>
         </div>
       </header>
@@ -68,8 +68,7 @@ export default function DashboardPage() {
         <div className="card" style={{ borderColor: "var(--warn)" }}>
           <strong>尚未生成回测数据</strong>
           <p style={{ color: "var(--muted)" }}>
-            请先由 agent 通过 kimi-datasource 拉取行情与财报 CSV 到{" "}
-            <code>web/.cache/datasource/</code>，然后运行{" "}
+            请先启动 pyserver，并确认本地 Tushare 结构化数据已同步，然后运行{" "}
             <code>cd web && npx tsx scripts/build-dashboard.ts</code>。
             详见 AGENTS.md。
           </p>

@@ -1,7 +1,7 @@
 # Tushare Enhancement Tracker
 
 Last updated: 2026-06-17
-Current focus: TE-08 Dashboard data automation
+Current focus: TE-09 Documentation and operating guide
 
 This file is the handoff point for multi-session development. New sessions should read `AGENTS.md` and this tracker first, then continue from the first item whose status is not `done`.
 
@@ -24,7 +24,7 @@ Status legend:
 | TE-05 | Rule scorer fundamental enhancement | done | Rule-based scorer uses PEG, ROE/profitability, revenue growth, profit growth, and optional cash-flow quality when fields are present. | `web/lib/dashboardBacktest.ts`, `web/lib/deepseek.ts`, `web/test/dashboard.test.ts` | `cd web && npm test` |
 | TE-06 | Real A-share trading constraints | done | Backtest uses real limit-up/limit-down and suspension data where available instead of only board-level heuristics. | `pyserver/main.py`, `web/lib/backtest.ts`, `web/test/backtest.test.ts` | `cd web && npm test` |
 | TE-07 | Money-flow and research revision factors | done | Strategy inputs include Tushare money flow and sell-side revision signals without breaking existing signal pages when data is missing. | `pyserver/main.py`, `web/lib/deepseek.ts`, `web/app/signals/page.tsx` | API smoke tests plus `cd web && npm test` |
-| TE-08 | Dashboard data automation | todo | Dashboard build no longer requires agent-only kimi-datasource CSVs; it can build from local Tushare-backed data. | `web/lib/dashboardData.ts`, `web/scripts/build-dashboard.ts`, `AGENTS.md`, `README.md` | `cd web && npx tsx scripts/build-dashboard.ts` |
+| TE-08 | Dashboard data automation | done | Dashboard build no longer requires agent-only kimi-datasource CSVs; it can build from local Tushare-backed data. | `web/lib/dashboardData.ts`, `web/scripts/build-dashboard.ts`, `AGENTS.md`, `README.md` | `cd web && npx tsx scripts/build-dashboard.ts` |
 | TE-09 | Documentation and operating guide | todo | README files explain data sync, required env vars, cache policy, verification commands, and known limitations. | `README.md`, `pyserver/README.md`, this file | Manual doc review |
 
 ## TE-00 Tushare Capability Audit
@@ -262,7 +262,7 @@ Implemented:
 
 ## TE-08 Dashboard Data Automation
 
-Status: todo
+Status: done
 
 Goal:
 Replace the current agent-only kimi-datasource CSV dependency with local Tushare-backed data.
@@ -272,6 +272,14 @@ Acceptance:
 - `web/scripts/build-dashboard.ts` can build from local pyserver/Tushare data.
 - Existing dashboard output shape remains compatible with `web/app/dashboard/page.tsx`.
 - README and AGENTS instructions are updated.
+
+Implemented:
+
+- Added a pyserver-backed dashboard data builder that loads adjusted K-lines, historical fundamentals, and historical money-flow/research factors from the local sidecar.
+- Kept the old kimi-datasource CSV reader as an explicit compatibility mode via `DASHBOARD_SOURCE=csv`.
+- Updated `scripts/build-dashboard.ts` so `DASHBOARD_SOURCE=pyserver` is the default and the generated `dashboard-backtest.json` shape remains unchanged.
+- Updated dashboard page copy, README, and AGENTS instructions to describe the pyserver/Tushare flow.
+- Added focused tests for point-in-time factor merging and pyserver-backed dashboard input loading.
 
 ## TE-09 Documentation And Operating Guide
 
@@ -646,3 +654,40 @@ Blocked:
 Next:
 
 - Start with TE-08.
+
+## Session Note - 2026-06-17 TE-08
+
+Completed:
+
+- Implemented TE-08 dashboard data automation.
+- `web/scripts/build-dashboard.ts` now defaults to local pyserver/Tushare data instead of agent-only kimi-datasource CSVs.
+- Added `DASHBOARD_SOURCE=csv` as the explicit legacy CSV compatibility path.
+- Dashboard input loading now fetches `/klines`, `/fundamentals/history`, and `/factors/history`, then merges point-in-time factor snapshots for the deterministic scorer.
+- Updated dashboard page copy, README, and AGENTS instructions.
+
+Changed files:
+
+- `web/lib/dashboardData.ts`
+- `web/scripts/build-dashboard.ts`
+- `web/test/dashboard-data.test.ts`
+- `web/app/dashboard/page.tsx`
+- `AGENTS.md`
+- `README.md`
+- `docs/tushare-enhancement-tracker.md`
+
+Verification:
+
+- `cd web && .\node_modules\.bin\tsc --noEmit`
+- `cd web && node --test --import tsx test\dashboard-data.test.ts` (2 passed)
+- `cd web && node --test --import tsx test\dashboard.test.ts` (6 passed)
+- `cd web && node --test --import tsx test\pyserver.test.ts` (3 passed)
+- `cd web && node --test --import tsx test\backtest.test.ts` (17 passed)
+- `cd web && npm test` was attempted; 40 tests passed, and the remaining 13 failures were the existing missing `better-sqlite3` native binding issue under local Node v24.15.0.
+
+Blocked:
+
+- Live `cd web && npx tsx scripts/build-dashboard.ts` verification was not completed because `http://localhost:8001/health` timed out in this session. The script path is covered by mocked pyserver tests; full generation still requires a responsive pyserver and sufficient local Tushare sync coverage.
+
+Next:
+
+- Start with TE-09.

@@ -20,7 +20,7 @@ This repository contains a Chinese-market “silicon civilization consumer stock
 - `cd web && npm test`: run TypeScript unit tests via `node --test --import tsx`.
 - `cd web && ./node_modules/.bin/tsc --noEmit`: type-check the frontend.
 - `cd web && npm run build`: create a production Next.js build.
-- Dashboard data build (agent-only): use the MCP kimi-datasource plugin to fetch daily prices and financial-index CSVs into `web/.cache/datasource/prices/` and `web/.cache/datasource/financials/`, then run `cd web && npx tsx scripts/build-dashboard.ts` to generate `web/data/dashboard-backtest.json`.
+- Dashboard data build: start `pyserver`, make sure local Tushare structured data has been synced into `pyserver/cache.db`, then run `cd web && npx tsx scripts/build-dashboard.ts` to generate `web/data/dashboard-backtest.json`. The legacy CSV path is still available with `DASHBOARD_SOURCE=csv DASHBOARD_CACHE=.cache/datasource`.
 
 ## Coding Style & Naming Conventions
 

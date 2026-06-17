@@ -43,10 +43,12 @@ flowchart LR
 
 pyserver 当前数据源策略：
 
-- `/klines`：A 股优先 Tushare `pro_bar`，港股使用 AkShare 港股历史行情。
-- `/fundamental`：A 股优先 AkShare 东方财富快照，失败后回退 Tushare `daily_basic`。
+- `/klines`：A 股优先读取本地结构化 Tushare `stock_daily + adj_factor + stk_limit`，覆盖不足时回退 easy-tdx / Tushare；港股使用 AkShare 港股历史行情。
+- `/fundamental`：A 股优先读取本地结构化 `daily_basic + fina_indicator`，并附带已同步的 `moneyflow + report_rc` 最新策略因子，缺失字段再回退 AkShare / Tushare。
+- `/fundamentals/history`：从本地 Tushare 财务表返回 point-in-time 基本面快照，按 `ann_date` 控制披露日期。
+- `/factors/history`：从本地 `moneyflow + report_rc` 返回 point-in-time 资金流与研报修正因子。
 - `/analyst` 与 `/analysts`：优先 AkShare 研报/盈利预测，失败后回退 Tushare `report_rc`。
-- `/spot` 与 `/spot/batch`：A 股优先 AkShare 东方财富快照，港股使用 AkShare 港股历史行情，失败后回退 Tushare 日线。
+- `/spot` 与 `/spots`：A 股优先 AkShare 东方财富快照，港股使用 AkShare 港股历史行情，失败后回退 Tushare 日线。
 
 ## 快速开始
 
@@ -80,6 +82,22 @@ DEEPSEEK_MODEL=deepseek-v4-pro
 DEEPSEEK_MODEL_BACKTEST=deepseek-v4-flash
 DEEPSEEK_BASE_URL=https://api.deepseek.com
 PYSERVER_URL=http://localhost:8001
+```
+
+### 3. 生成 Dashboard 回测数据
+
+先启动 `pyserver`，并确认需要的 A 股标的已经同步进 `pyserver/cache.db` 的结构化 Tushare 表，然后运行：
+
+```bash
+cd web
+npx tsx scripts/build-dashboard.ts
+```
+
+脚本默认通过 `PYSERVER_URL` 读取本地 pyserver/Tushare 数据，并写出 `web/data/dashboard-backtest.json`。旧的 CSV 快照路径仍可用于离线复现：
+
+```bash
+cd web
+DASHBOARD_SOURCE=csv DASHBOARD_CACHE=.cache/datasource npx tsx scripts/build-dashboard.ts
 ```
 
 ## 静态快照
@@ -145,6 +163,7 @@ silicon-civilization-stock-trade/
 | 单元测试 | `cd web && npm test` |
 | 生产构建 | `cd web && npm run build` |
 | Python 语法检查 | `python3 -m py_compile pyserver/main.py` |
+| 生成 Dashboard 数据 | `cd web && npx tsx scripts/build-dashboard.ts` |
 | 刷新静态快照 | `cd web && npx tsx scripts/snapshot.ts` |
 
 不要在同一个工作区里同时运行 `npm run dev` 和 `npm run build`，否则 `.next` 产物可能互相干扰。需要构建前先停止 dev server。
