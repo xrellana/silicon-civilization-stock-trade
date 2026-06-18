@@ -32,13 +32,17 @@ from dotenv import load_dotenv
 from easy_tdx import Adjust, MacClient, Market, Period
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
+from pydantic import Field
 from store import (
     connect as store_connect,
     read_adjusted_klines,
+    read_fund_holding_summaries,
     read_historical_fundamentals,
     read_historical_signal_factors,
     read_latest_fundamental,
     read_latest_signal_factors,
+    sync_fund_basic,
+    sync_fund_portfolio,
 )
 
 # ---------- bootstrap ------------------------------------------------------
@@ -159,7 +163,11 @@ class _TokenBucket:
 # Tushare free tier caps hk_daily at 2/minute. Self-throttle to avoid 502s.
 _HK_DAILY_LIMITER = _TokenBucket(n=2, window_s=65)
 _REPORT_RC_LIMITER = _TokenBucket(n=2, window_s=65)
+_FUND_PORTFOLIO_LIMITER = _TokenBucket(n=2, window_s=65)
 _SPOT_BATCH_CONCURRENCY = 12
+_FUND_BASIC_SYNC_ATTEMPTED = False
+_FUND_LIVE_MAX_SYMBOLS = int(os.environ.get("FUND_LIVE_MAX_SYMBOLS", "5"))
+_FUND_LIVE_TIMEOUT_S = float(os.environ.get("FUND_LIVE_TIMEOUT_S", "12"))
 
 
 def _with_retries(fn, *args, attempts: int = 3, base_delay: float = 0.5, **kwargs):
@@ -174,6 +182,15 @@ def _with_retries(fn, *args, attempts: int = 3, base_delay: float = 0.5, **kwarg
     raise last
 
 
+def _with_timeout(fn, *args, timeout_s: float, **kwargs):
+    executor = ThreadPoolExecutor(max_workers=1)
+    future = executor.submit(fn, *args, **kwargs)
+    try:
+        return future.result(timeout=timeout_s)
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+
+
 def _hk_daily(**kwargs):
     """Rate-limited wrapper around pro.hk_daily."""
     _HK_DAILY_LIMITER.acquire()
@@ -184,6 +201,12 @@ def _report_rc(**kwargs):
     """Rate-limited wrapper around pro.report_rc."""
     _REPORT_RC_LIMITER.acquire()
     return _pro.report_rc(**kwargs)
+
+
+def _fund_portfolio(**kwargs):
+    """Rate-limited wrapper around pro.fund_portfolio."""
+    _FUND_PORTFOLIO_LIMITER.acquire()
+    return _pro.fund_portfolio(**kwargs)
 
 
 # ---------- easy-tdx (通达信) A-share datasource ----------------------------
@@ -384,6 +407,132 @@ def _local_tushare_signal_factors(ts_code: str, market: str) -> dict[str, Any] |
         return None
 
 
+def _fund_symbol_pairs(symbols: list[str]) -> list[tuple[str, str, str]]:
+    pairs: list[tuple[str, str, str]] = []
+    for symbol in symbols:
+        ts_code, market = _to_ts_code(symbol)
+        pairs.append((symbol, ts_code, market))
+    return pairs
+
+
+def _empty_fund_holding_summary(symbol: str) -> dict[str, Any]:
+    return {
+        "symbol": symbol,
+        "report_date": None,
+        "fund_count": 0,
+        "heavy_count": 0,
+        "total_mkv": 0,
+        "max_weight": None,
+        "top_funds": [],
+    }
+
+
+def _fund_holding_rows_from_pairs(
+    pairs: list[tuple[str, str, str]],
+    *,
+    limit: int,
+) -> list[dict[str, Any]]:
+    ts_codes = sorted({ts_code for _, ts_code, market in pairs if market in {"sh", "sz", "bj"}})
+    by_ts_code: dict[str, dict[str, Any]] = {}
+    if ts_codes:
+        try:
+            with store_connect() as conn:
+                by_ts_code = {
+                    str(row["symbol"]): row
+                    for row in read_fund_holding_summaries(
+                        conn,
+                        ts_codes=ts_codes,
+                        limit=limit,
+                    )
+                }
+        except sqlite3.Error:
+            by_ts_code = {}
+
+    out: list[dict[str, Any]] = []
+    for symbol, ts_code, market in pairs:
+        if market not in {"sh", "sz", "bj"}:
+            out.append(_empty_fund_holding_summary(symbol))
+            continue
+        row = dict(by_ts_code.get(ts_code) or _empty_fund_holding_summary(ts_code))
+        row["symbol"] = symbol
+        out.append(row)
+    return out
+
+
+def _fund_api_client():
+    class FundApi:
+        def fund_portfolio(self, **kwargs):
+            return _with_timeout(
+                _with_retries,
+                _fund_portfolio,
+                timeout_s=_FUND_LIVE_TIMEOUT_S,
+                **kwargs,
+            )
+
+        def fund_basic(self, **kwargs):
+            return _with_timeout(
+                _with_retries,
+                _pro.fund_basic,
+                timeout_s=_FUND_LIVE_TIMEOUT_S,
+                **kwargs,
+            )
+
+    return FundApi()
+
+
+def _try_sync_fund_portfolios(ts_codes: list[str]) -> None:
+    if not ts_codes:
+        return
+    api = _fund_api_client()
+    start = (date.today() - timedelta(days=760)).strftime("%Y%m%d")
+    end = date.today().strftime("%Y%m%d")
+    try:
+        with store_connect() as conn:
+            for ts_code in sorted(set(ts_codes)):
+                for query_symbol in (ts_code, _compact_code(ts_code)):
+                    try:
+                        result = sync_fund_portfolio(
+                            api,
+                            conn,
+                            symbol=query_symbol,
+                            start_date=start,
+                            end_date=end,
+                        )
+                    except Exception:
+                        continue
+                    if result.written_rows > 0:
+                        break
+    except sqlite3.Error:
+        return
+
+
+def _try_sync_fund_basics_if_needed() -> None:
+    global _FUND_BASIC_SYNC_ATTEMPTED
+    if _FUND_BASIC_SYNC_ATTEMPTED:
+        return
+    _FUND_BASIC_SYNC_ATTEMPTED = True
+    api = _fund_api_client()
+    try:
+        with store_connect() as conn:
+            if conn.execute("SELECT 1 FROM fund_basic LIMIT 1").fetchone() is not None:
+                return
+            for market in ("E", "O"):
+                try:
+                    sync_fund_basic(api, conn, market=market)
+                except Exception:
+                    continue
+    except sqlite3.Error:
+        return
+
+
+def _fund_summaries_need_names(rows: list[dict[str, Any]]) -> bool:
+    for row in rows:
+        for fund in row.get("top_funds", []):
+            if fund.get("fund_name") is None:
+                return True
+    return False
+
+
 def _fill_if_missing(out: dict[str, Any], key: str, value: Any) -> None:
     if out.get(key) is None and value is not None:
         out[key] = value
@@ -471,6 +620,29 @@ class Analyst(BaseModel):
     implied_target: float | None = None
     current_price: float | None = None
     upside_pct: float | None = None
+
+
+class FundHolding(BaseModel):
+    fund_code: str
+    fund_name: str | None = None
+    management: str | None = None
+    fund_type: str | None = None
+    report_date: str | None = None
+    ann_date: str | None = None
+    mkv: float | None = None
+    amount: float | None = None
+    stk_mkv_ratio: float | None = None
+    stk_float_ratio: float | None = None
+
+
+class FundHoldingSummary(BaseModel):
+    symbol: str
+    report_date: str | None = None
+    fund_count: int = 0
+    heavy_count: int = 0
+    total_mkv: float = 0
+    max_weight: float | None = None
+    top_funds: list[FundHolding] = Field(default_factory=list)
 
 
 # ---------- symbol normalization -------------------------------------------
@@ -992,6 +1164,48 @@ def factors_history(
 
     out: list[dict[str, Any]] = [{"symbol": symbol, **row} for row in rows]
     cache_put(key, out, 24 * 3600)
+    return out
+
+
+@app.get("/fund-holdings", response_model=list[FundHoldingSummary])
+def fund_holdings(
+    symbols: str = Query(..., description="comma-separated stock symbols"),
+    limit: int = Query(5, ge=0, le=20, description="top funds per stock"),
+):
+    uniq: list[str] = []
+    seen: set[str] = set()
+    for raw in symbols.split(","):
+        symbol = raw.strip()
+        if not symbol or symbol in seen:
+            continue
+        seen.add(symbol)
+        uniq.append(symbol)
+    if not uniq:
+        raise HTTPException(400, "symbols required")
+
+    key = f"fundhold:v1:{','.join(uniq)}:{limit}"
+    cached = cache_get(key)
+    if cached is not None:
+        return cached
+
+    pairs = _fund_symbol_pairs(uniq)
+    out = _fund_holding_rows_from_pairs(pairs, limit=limit)
+
+    missing_ts_codes = [
+        ts_code
+        for (_, ts_code, market), row in zip(pairs, out)
+        if market in {"sh", "sz", "bj"} and int(row.get("fund_count") or 0) == 0
+    ]
+    if 0 < len(missing_ts_codes) <= _FUND_LIVE_MAX_SYMBOLS:
+        _try_sync_fund_portfolios(missing_ts_codes)
+        out = _fund_holding_rows_from_pairs(pairs, limit=limit)
+
+    if _fund_summaries_need_names(out):
+        _try_sync_fund_basics_if_needed()
+        out = _fund_holding_rows_from_pairs(pairs, limit=limit)
+
+    ttl = 24 * 3600 if any(int(row.get("fund_count") or 0) > 0 for row in out) else 3600
+    cache_put(key, out, ttl)
     return out
 
 

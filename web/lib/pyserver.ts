@@ -133,6 +133,38 @@ export function fetchHistoricalSignalFactors(symbol: string, start = "20230101",
   return get<HistoricalSignalFactor[]>("/factors/history", params);
 }
 
+export interface FundHolding {
+  fund_code: string;
+  fund_name?: string | null;
+  management?: string | null;
+  fund_type?: string | null;
+  report_date?: string | null;
+  ann_date?: string | null;
+  mkv?: number | null;
+  amount?: number | null;
+  stk_mkv_ratio?: number | null;
+  stk_float_ratio?: number | null;
+}
+
+export interface FundHoldingSummary {
+  symbol: string;
+  report_date?: string | null;
+  fund_count: number;
+  heavy_count: number;
+  total_mkv: number;
+  max_weight?: number | null;
+  top_funds: FundHolding[];
+}
+
+export function fetchFundHoldings(symbols: string[], limit = 5) {
+  const uniq = [...new Set(symbols.map((s) => s.trim()).filter(Boolean))];
+  if (uniq.length === 0) return Promise.resolve([] as FundHoldingSummary[]);
+  return get<FundHoldingSummary[]>("/fund-holdings", {
+    symbols: uniq.join(","),
+    limit: String(limit),
+  });
+}
+
 export interface Analyst {
   symbol: string;
   buy_count?: number | null;

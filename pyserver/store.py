@@ -144,6 +144,32 @@ CREATE TABLE IF NOT EXISTS trade_cal (
   PRIMARY KEY (exchange, cal_date)
 );
 
+CREATE TABLE IF NOT EXISTS fund_basic (
+  ts_code TEXT NOT NULL,
+  name TEXT,
+  management TEXT,
+  fund_type TEXT,
+  found_date TEXT,
+  list_date TEXT,
+  status TEXT,
+  invest_type TEXT,
+  type TEXT,
+  market TEXT,
+  PRIMARY KEY (ts_code)
+);
+
+CREATE TABLE IF NOT EXISTS fund_portfolio (
+  ts_code TEXT NOT NULL,
+  ann_date TEXT NOT NULL,
+  end_date TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  mkv REAL,
+  amount REAL,
+  stk_mkv_ratio REAL,
+  stk_float_ratio REAL,
+  PRIMARY KEY (ts_code, ann_date, end_date, symbol)
+);
+
 CREATE INDEX IF NOT EXISTS idx_stock_daily_trade_date
   ON stock_daily (trade_date);
 CREATE INDEX IF NOT EXISTS idx_stk_limit_trade_date
@@ -162,6 +188,10 @@ CREATE INDEX IF NOT EXISTS idx_balancesheet_effective
   ON balancesheet (ts_code, ann_date, end_date);
 CREATE INDEX IF NOT EXISTS idx_report_rc_report_date
   ON report_rc (ts_code, report_date);
+CREATE INDEX IF NOT EXISTS idx_fund_portfolio_symbol_end_date
+  ON fund_portfolio (symbol, end_date);
+CREATE INDEX IF NOT EXISTS idx_fund_portfolio_fund
+  ON fund_portfolio (ts_code, end_date);
 """
 
 
@@ -254,6 +284,28 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "max_price",
     ),
     "trade_cal": ("exchange", "cal_date", "is_open", "pretrade_date"),
+    "fund_basic": (
+        "ts_code",
+        "name",
+        "management",
+        "fund_type",
+        "found_date",
+        "list_date",
+        "status",
+        "invest_type",
+        "type",
+        "market",
+    ),
+    "fund_portfolio": (
+        "ts_code",
+        "ann_date",
+        "end_date",
+        "symbol",
+        "mkv",
+        "amount",
+        "stk_mkv_ratio",
+        "stk_float_ratio",
+    ),
 }
 
 
@@ -269,6 +321,8 @@ PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     "balancesheet": ("ts_code", "ann_date", "end_date"),
     "report_rc": ("ts_code", "report_date", "org_name"),
     "trade_cal": ("exchange", "cal_date"),
+    "fund_basic": ("ts_code",),
+    "fund_portfolio": ("ts_code", "ann_date", "end_date", "symbol"),
 }
 
 
@@ -284,6 +338,10 @@ ENDPOINTS: dict[str, tuple[str, str]] = {
     "balancesheet": ("balancesheet", ",".join(TABLE_COLUMNS["balancesheet"])),
     "report_rc": ("report_rc", ",".join(TABLE_COLUMNS["report_rc"])),
 }
+
+FUND_PORTFOLIO_FIELDS = ",".join(TABLE_COLUMNS["fund_portfolio"])
+FUND_BASIC_FIELDS = ",".join(TABLE_COLUMNS["fund_basic"])
+FUND_OPTIONAL_TABLES = {"fund_basic", "fund_portfolio"}
 
 
 @dataclass(frozen=True)
@@ -325,6 +383,41 @@ def sync_trade_cal(
         fields=fields,
     )
     return upsert_dataframe(conn, "trade_cal", df)
+
+
+def sync_fund_basic(
+    pro: Any,
+    conn: sqlite3.Connection,
+    *,
+    market: str = "E",
+) -> SyncResult:
+    df = pro.fund_basic(
+        market=market,
+        fields=FUND_BASIC_FIELDS,
+    )
+    return upsert_dataframe(conn, "fund_basic", df, api=f"fund_basic:{market}")
+
+
+def sync_fund_portfolio(
+    pro: Any,
+    conn: sqlite3.Connection,
+    *,
+    symbol: str | None = None,
+    ts_code: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> SyncResult:
+    params: dict[str, Any] = {"fields": FUND_PORTFOLIO_FIELDS}
+    if symbol:
+        params["symbol"] = symbol
+    if ts_code:
+        params["ts_code"] = ts_code
+    if start_date:
+        params["start_date"] = start_date
+    if end_date:
+        params["end_date"] = end_date
+    df = pro.fund_portfolio(**params)
+    return upsert_dataframe(conn, "fund_portfolio", df, api="fund_portfolio")
 
 
 def sync_symbol_endpoint(
@@ -389,7 +482,14 @@ def upsert_dataframe(
         return SyncResult(api=api or table, table=table, fetched_rows=0, written_rows=0)
 
     missing = [column for column in columns if column not in df.columns]
-    if missing:
+    if missing and table in FUND_OPTIONAL_TABLES:
+        missing_keys = [column for column in missing if column in PRIMARY_KEYS[table]]
+        if missing_keys:
+            raise ValueError(f"{api or table} response missing key columns: {', '.join(missing_keys)}")
+        df = df.copy()
+        for column in missing:
+            df[column] = None
+    elif missing:
         raise ValueError(f"{api or table} response missing columns: {', '.join(missing)}")
 
     placeholders = ",".join("?" for _ in columns)
@@ -413,6 +513,89 @@ def upsert_dataframe(
         fetched_rows=fetched_rows,
         written_rows=len(rows),
     )
+
+
+def read_fund_holding_summaries(
+    conn: sqlite3.Connection,
+    *,
+    ts_codes: Iterable[str],
+    limit: int = 5,
+    heavy_weight_threshold: float = 5.0,
+) -> list[dict[str, Any]]:
+    """Summarize latest disclosed fund holdings for each requested stock."""
+    out: list[dict[str, Any]] = []
+    for ts_code in ts_codes:
+        aliases = _fund_symbol_aliases(ts_code)
+        placeholders = ",".join("?" for _ in aliases)
+        latest = conn.execute(
+            f"""
+            SELECT MAX(end_date)
+            FROM fund_portfolio
+            WHERE symbol IN ({placeholders})
+            """,
+            tuple(aliases),
+        ).fetchone()
+        latest_end_date = latest[0] if latest is not None else None
+        if latest_end_date is None:
+            out.append(_empty_fund_summary(ts_code))
+            continue
+
+        rows = conn.execute(
+            f"""
+            SELECT
+              p.ts_code,
+              p.ann_date,
+              p.end_date,
+              p.symbol,
+              p.mkv,
+              p.amount,
+              p.stk_mkv_ratio,
+              p.stk_float_ratio,
+              b.name,
+              b.management,
+              b.fund_type
+            FROM fund_portfolio p
+            LEFT JOIN fund_basic b ON b.ts_code = p.ts_code
+            WHERE p.symbol IN ({placeholders}) AND p.end_date = ?
+            ORDER BY p.ann_date DESC,
+                     p.stk_mkv_ratio DESC,
+                     p.mkv DESC,
+                     p.ts_code
+            """,
+            (*aliases, latest_end_date),
+        ).fetchall()
+
+        deduped: list[tuple[Any, ...]] = []
+        seen_funds: set[str] = set()
+        for row in rows:
+            fund_code = str(row[0])
+            if fund_code in seen_funds:
+                continue
+            seen_funds.add(fund_code)
+            deduped.append(row)
+
+        total_mkv = _sum_numbers(row[4] for row in deduped) or 0.0
+        weights = [value for value in (_number_or_none(row[6]) for row in deduped) if value is not None]
+        heavy_count = sum(1 for value in weights if value >= heavy_weight_threshold)
+        top_rows = sorted(
+            deduped,
+            key=lambda row: (
+                _number_or_none(row[6]) if _number_or_none(row[6]) is not None else -1.0,
+                _number_or_none(row[4]) if _number_or_none(row[4]) is not None else -1.0,
+            ),
+            reverse=True,
+        )[:max(limit, 0)]
+
+        out.append({
+            "symbol": ts_code,
+            "report_date": _format_optional_ymd(latest_end_date),
+            "fund_count": len(deduped),
+            "heavy_count": heavy_count,
+            "total_mkv": round(total_mkv, 4),
+            "max_weight": round(max(weights), 4) if weights else None,
+            "top_funds": [_fund_holding_row_to_dict(row) for row in top_rows],
+        })
+    return out
 
 
 def table_counts(conn: sqlite3.Connection) -> dict[str, int]:
@@ -890,6 +1073,55 @@ def _latest_close_as_of(
     return _number_or_none(row[0]) if row is not None else None
 
 
+def _fund_symbol_aliases(ts_code: str) -> list[str]:
+    compact = ts_code.split(".")[0]
+    aliases: list[str] = []
+    for value in (ts_code.upper(), compact):
+        if value and value not in aliases:
+            aliases.append(value)
+    return aliases
+
+
+def _empty_fund_summary(ts_code: str) -> dict[str, Any]:
+    return {
+        "symbol": ts_code,
+        "report_date": None,
+        "fund_count": 0,
+        "heavy_count": 0,
+        "total_mkv": 0.0,
+        "max_weight": None,
+        "top_funds": [],
+    }
+
+
+def _fund_holding_row_to_dict(row: tuple[Any, ...]) -> dict[str, Any]:
+    (
+        fund_code,
+        ann_date,
+        report_date,
+        _symbol,
+        mkv,
+        amount,
+        stk_mkv_ratio,
+        stk_float_ratio,
+        fund_name,
+        management,
+        fund_type,
+    ) = row
+    return {
+        "fund_code": fund_code,
+        "fund_name": fund_name,
+        "management": management,
+        "fund_type": fund_type,
+        "report_date": _format_optional_ymd(report_date),
+        "ann_date": _format_optional_ymd(ann_date),
+        "mkv": _number_or_none(mkv),
+        "amount": _number_or_none(amount),
+        "stk_mkv_ratio": _number_or_none(stk_mkv_ratio),
+        "stk_float_ratio": _number_or_none(stk_float_ratio),
+    }
+
+
 def _is_bullish_rating(value: Any) -> bool:
     text = str(value or "")
     return any(
@@ -978,6 +1210,11 @@ def _clean_value(value: Any) -> Any:
 
 def _format_ymd(value: str) -> str:
     return f"{value[:4]}-{value[4:6]}-{value[6:]}"
+
+
+def _format_optional_ymd(value: Any) -> str | None:
+    compact = _compact_date_or_none(value)
+    return _format_ymd(compact) if compact is not None else None
 
 
 def _round_price(value: float) -> float:

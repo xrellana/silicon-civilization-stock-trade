@@ -18,11 +18,33 @@ interface Spot {
   price: number;
 }
 
-type Row = UniverseEntry & { analyst?: Analyst | null; loading?: boolean };
+interface FundHolding {
+  fund_code: string;
+  fund_name?: string | null;
+  stk_mkv_ratio?: number | null;
+}
+
+interface FundHoldingSummary {
+  symbol: string;
+  report_date?: string | null;
+  fund_count: number;
+  heavy_count: number;
+  max_weight?: number | null;
+  top_funds: FundHolding[];
+}
+
+type Row = UniverseEntry & {
+  analyst?: Analyst | null;
+  fundHolding?: FundHoldingSummary | null;
+  loading?: boolean;
+  fundLoading?: boolean;
+};
 
 const ANALYST_BATCH_SIZE = 1;
 const ANALYST_BATCH_CONCURRENCY = 8;
 const SPOT_BATCH_SIZE = 1000;
+const FUND_BATCH_SIZE = 80;
+const FUND_TOP_LIMIT = 3;
 const EMPTY_SPOTS: Spot[] = [];
 
 function hasResearchValue(analyst: Analyst): boolean {
@@ -61,6 +83,20 @@ async function fetchAnalystsFor(symbols: string[]): Promise<Analyst[]> {
   }
 }
 
+async function fetchFundHoldingsFor(symbols: string[]): Promise<FundHoldingSummary[]> {
+  try {
+    const r = await fetch("/api/fund-holdings/batch", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ symbols, limit: FUND_TOP_LIMIT }),
+    });
+    if (!r.ok) return [];
+    return (await r.json()) as FundHoldingSummary[];
+  } catch {
+    return [];
+  }
+}
+
 function makeRows(entries: UniverseEntry[], spots: Spot[] = []): Row[] {
   const bySymbol = new Map(spots.map((s) => [s.symbol, s]));
   return entries.map((e) => {
@@ -69,6 +105,7 @@ function makeRows(entries: UniverseEntry[], spots: Spot[] = []): Row[] {
       ...e,
       analyst: spot ? { symbol: e.symbol, current_price: spot.price } : undefined,
       loading: true,
+      fundLoading: true,
     };
   });
 }
@@ -106,6 +143,32 @@ function mergeAnalysts(rows: Row[], analysts: Analyst[], batch: string[]): Row[]
   });
 }
 
+function mergeFundHoldings(rows: Row[], holdings: FundHoldingSummary[], batch: string[]): Row[] {
+  const bySymbol = new Map(holdings.map((h) => [h.symbol, h]));
+  return rows.map((r) => {
+    if (!batch.includes(r.symbol)) return r;
+    return {
+      ...r,
+      fundHolding: bySymbol.get(r.symbol) ?? null,
+      fundLoading: false,
+    };
+  });
+}
+
+function fundCountText(row: Row) {
+  if (row.fundHolding) return String(row.fundHolding.fund_count);
+  return row.fundLoading ? "…" : "无";
+}
+
+function heavyFundText(row: Row) {
+  if (row.fundHolding) return String(row.fundHolding.heavy_count);
+  return row.fundLoading ? "…" : "无";
+}
+
+function topFund(row: Row) {
+  return row.fundHolding?.top_funds?.[0];
+}
+
 export default function UniverseTable({
   entries,
   initialSpots = EMPTY_SPOTS,
@@ -123,13 +186,19 @@ export default function UniverseTable({
   const [progress, setProgress] = useState(() => ({
     spotDone: initialSpots.length,
     analystDone: 0,
+    fundDone: 0,
     total: entries.length,
   }));
 
   // Re-seed when entries prop changes (after refresh).
   useEffect(() => {
     setRows(makeRows(entries, initialSpots));
-    setProgress({ spotDone: initialSpots.length, analystDone: 0, total: entries.length });
+    setProgress({
+      spotDone: initialSpots.length,
+      analystDone: 0,
+      fundDone: 0,
+      total: entries.length,
+    });
   }, [entries, initialSpots]);
 
   // Fetch analyst data in small batches so the table paints prices
@@ -145,6 +214,7 @@ export default function UniverseTable({
     setProgress({
       spotDone: 0,
       analystDone: 0,
+      fundDone: 0,
       total: symbols.length,
     });
 
@@ -161,6 +231,20 @@ export default function UniverseTable({
       }
     }
     loadSpotInBatches();
+
+    async function loadFundHoldingsInBatches() {
+      for (let i = 0; i < symbols.length; i += FUND_BATCH_SIZE) {
+        const batch = symbols.slice(i, i + FUND_BATCH_SIZE);
+        const holdings = await fetchFundHoldingsFor(batch);
+        if (cancelled) return;
+        setProgress((prev) => ({
+          ...prev,
+          fundDone: Math.min(symbols.length, prev.fundDone + batch.length),
+        }));
+        setRows((prev) => mergeFundHoldings(prev, holdings, batch));
+      }
+    }
+    loadFundHoldingsInBatches();
 
     async function loadInBatches() {
       const batches: string[][] = [];
@@ -208,8 +292,9 @@ export default function UniverseTable({
   const priceCount = rows.filter((r) => r.analyst?.current_price != null).length;
   const ratedCount = rows.filter((r) => r.analyst?.buy_count != null && r.analyst?.total_count).length;
   const upsideCount = rows.filter((r) => (r.analyst?.upside_pct ?? 0) > 0).length;
-  const progressTotal = Math.max(progress.total * 2, 1);
-  const progressDone = Math.min(progress.spotDone + progress.analystDone, progressTotal);
+  const fundHeldCount = rows.filter((r) => (r.fundHolding?.fund_count ?? 0) > 0).length;
+  const progressTotal = Math.max(progress.total * 3, 1);
+  const progressDone = Math.min(progress.spotDone + progress.analystDone + progress.fundDone, progressTotal);
   const progressPct = Math.round((progressDone / progressTotal) * 100);
   const isFetching = progress.total > 0 && progressDone < progressTotal;
   const themes = useMemo(() => [...new Set(entries.map((e) => e.theme))].sort(), [entries]);
@@ -245,7 +330,7 @@ export default function UniverseTable({
           <span>目标价高于现价</span>
         </label>
         <div className="toolbar-status">
-          显示 {filtered.length}/{rows.length} · 价格 {priceCount}/{rows.length} · 评级 {ratedCount} · 上行 {upsideCount}
+          显示 {filtered.length}/{rows.length} · 价格 {priceCount}/{rows.length} · 评级 {ratedCount} · 上行 {upsideCount} · 基金 {fundHeldCount}
         </div>
         <div className="fetch-progress" aria-label="pyserver 数据加载进度">
           <div className="fetch-progress-meta">
@@ -256,7 +341,7 @@ export default function UniverseTable({
             <div className="fetch-progress-bar" style={{ width: `${progressPct}%` }} />
           </div>
           <div className="fetch-progress-detail">
-            现价 {progress.spotDone}/{progress.total} · 目标价/评级 {progress.analystDone}/{progress.total}
+            现价 {progress.spotDone}/{progress.total} · 目标价/评级 {progress.analystDone}/{progress.total} · 基金持仓 {progress.fundDone}/{progress.total}
           </div>
         </div>
       </div>
@@ -275,6 +360,9 @@ export default function UniverseTable({
                     <th>代码</th>
                     <th>名称</th>
                     <th>全球链</th>
+                    <th className="num">基金</th>
+                    <th className="num">重仓</th>
+                    <th>第一大基金</th>
                     <th className="num">现价</th>
                     <th className="num">目标价</th>
                     <th className="num">上行</th>
@@ -292,6 +380,21 @@ export default function UniverseTable({
                           {r.note && <div className="stock-note">{r.note}</div>}
                         </td>
                         <td>{r.global_supply ? <span className="pill good">是</span> : <span className="pill">否</span>}</td>
+                        <td className="num">{fundCountText(r)}</td>
+                        <td className="num">{heavyFundText(r)}</td>
+                        <td>
+                          {topFund(r) ? (
+                            <>
+                              <div className="stock-name">{topFund(r)?.fund_name ?? topFund(r)?.fund_code}</div>
+                              <div className="stock-note">
+                                {topFund(r)?.fund_code}
+                                {topFund(r)?.stk_mkv_ratio != null ? ` · ${topFund(r)?.stk_mkv_ratio?.toFixed(1)}%` : ""}
+                              </div>
+                            </>
+                          ) : (
+                            <span className="muted">{r.fundLoading ? "…" : "无"}</span>
+                          )}
+                        </td>
                         <td className="num">{r.analyst?.current_price?.toFixed(2) ?? (r.loading ? "…" : "无")}</td>
                         <td className="num">{r.analyst?.implied_target?.toFixed(2) ?? (r.loading ? "…" : "无")}</td>
                         <td className={`num ${u == null ? "muted" : u > 0 ? "pos" : "neg"}`}>
